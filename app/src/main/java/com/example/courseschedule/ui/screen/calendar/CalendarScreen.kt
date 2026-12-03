@@ -64,8 +64,11 @@ fun CalendarScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val zone = ZoneId.systemDefault()
     var selectedDateMillis by rememberSaveable { mutableStateOf<Long?>(null) }
-    val changedDays = remember(state.scheduleChanges) {
+    val markedDays = remember(state.exams, state.scheduleChanges, zone) {
         buildSet {
+            state.exams.forEach { exam ->
+                add(Instant.ofEpochMilli(exam.examDate).atZone(zone).toLocalDate().toEpochDay())
+            }
             state.scheduleChanges.forEach {
                 add(it.originalDay)
                 it.targetDay?.let { day -> add(day) }
@@ -84,16 +87,17 @@ fun CalendarScreen(
     }
     val lastDay = firstDay?.plusWeeks((semester?.totalWeeks ?: 1).toLong())?.minusDays(1)
     val anchor = if (firstDay != null && lastDay != null && today !in firstDay..lastDay) firstDay else today
+    val selectedDate = selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
     LaunchedEffect(semester?.id, firstDay, lastDay) {
         if (firstDay == null || lastDay == null) return@LaunchedEffect
+        val semesterMonths = YearMonth.from(firstDay)..YearMonth.from(lastDay)
         val displayed = YearMonth.of(displayYear, displayMonth + 1)
-        if (displayed !in YearMonth.from(firstDay)..YearMonth.from(lastDay)) {
+        if (displayed !in semesterMonths) {
             displayYear = anchor.year
             displayMonth = anchor.monthValue - 1
         }
-        val selected = selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
-        if (selected == null || selected !in firstDay..lastDay) {
-            selectedDateMillis = if (anchor == today) null else anchor.atStartOfDay(zone).toInstant().toEpochMilli()
+        if (selectedDate != null && YearMonth.from(selectedDate) !in semesterMonths) {
+            selectedDateMillis = null
         }
     }
 
@@ -146,8 +150,7 @@ fun CalendarScreen(
     val scope = rememberCoroutineScope()
     // 考试列表按课程 id 取名称：建一次 map，避免每个 item 里 O(课程数) 的 find
     val courseMap = remember(state.courses) { state.courses.associateBy { it.id } }
-    val summaryDate = selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
-        ?: summaryToday
+    val summaryDate = selectedDate ?: anchor
     val summaryCourses = remember(summaryDate, state.semester, state.schedules, state.scheduleChanges, zone) {
         state.semester?.let { semester ->
             val start = Instant.ofEpochMilli(semester.startDate).atZone(zone).toLocalDate()
@@ -322,7 +325,7 @@ fun CalendarScreen(
                     IconButton(onClick = {
                         displayMonth = anchor.monthValue - 1
                         displayYear = anchor.year
-                        selectedDateMillis = if (anchor == today) null else anchor.atStartOfDay(zone).toInstant().toEpochMilli()
+                        selectedDateMillis = null
                     }) {
                         Icon(Icons.Default.Today, contentDescription = if (anchor == today) "回到今天" else "回到学期起始日期")
                     }
@@ -372,9 +375,10 @@ fun CalendarScreen(
                             currentYear = displayYear,
                             todayMillis = summaryToday.atStartOfDay(zone).toInstant().toEpochMilli(),
                             selectedDate = summaryDate,
+                            isDateSelected = selectedDate != null,
                             semesterStartMillis = sem.startDate,
                             totalWeeks = sem.totalWeeks,
-                            changedDays = changedDays,
+                            markedDays = markedDays,
                             onDayClick = { selectedDateMillis = it },
                             onMonthChange = { month, year ->
                                 displayMonth = month
@@ -386,9 +390,6 @@ fun CalendarScreen(
                                 showAddExamDialog = true
                             }
                         )
-                        if (changedDays.isNotEmpty()) {
-                            Text("日期下方圆点表示有课程调整", style = MaterialTheme.typography.bodySmall)
-                        }
                     }
                 }
 
@@ -481,7 +482,7 @@ fun CalendarScreen(
                     if (pastExams.isNotEmpty()) {
                         TextButton(onClick = { showPastExams = !showPastExams }) {
                             val action = if (showPastExams) "收起" else "查看"
-                            Text("${action}历史考试（${pastExams.size}）")
+                            Text("${action}已开考记录（${pastExams.size}）")
                         }
                     }
                 }

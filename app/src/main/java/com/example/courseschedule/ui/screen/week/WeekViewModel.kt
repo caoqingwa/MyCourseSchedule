@@ -36,7 +36,6 @@ import java.time.Instant
 import java.time.LocalDate
 import com.example.courseschedule.util.scheduleOccurrences
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -47,12 +46,6 @@ class WeekViewModel @Inject constructor(
 ) : ViewModel() {
 
     @Immutable
-    data class WeekPageData(
-        val roomMap: Map<Long, String> = emptyMap(),
-        val weekRange: String = ""
-    )
-
-    @Immutable
     data class WeekUiState(
         val semester: Semester? = null,
         val currentWeek: Int = 1,
@@ -60,7 +53,7 @@ class WeekViewModel @Inject constructor(
         val currentDayOfWeek: Int = 1,
         val highlightDayOfWeek: Int = 0,
         val totalWeeks: Int = 20,
-        val currentPage: WeekPageData = WeekPageData(),
+        val roomMap: Map<Long, String> = emptyMap(),
         val allSchedules: List<Schedule> = emptyList(),
         val scheduleChanges: List<ScheduleChange> = emptyList(),
         val allCourseMap: Map<Long, Course> = emptyMap(),
@@ -118,25 +111,6 @@ class WeekViewModel @Inject constructor(
         _selectedWeek.value = week.coerceIn(1, uiState.value.totalWeeks.coerceAtLeast(1))
     }
 
-    /** 只保留 UI 实际消费的字段（roomMap 直传 + weekRange）；各周时段过滤改由页面按 week 局部计算 */
-    private fun buildWeekPage(
-        roomMap: Map<Long, String>,
-        semester: Semester,
-        week: Int
-    ): WeekPageData {
-        if (week < 1 || week > semester.totalWeeks) return WeekPageData(roomMap = roomMap)
-        val range = DateUtils.getWeekRange(semester.startDate, week)
-        val rangeStr = Instant.ofEpochMilli(range.first).atZone(Zone).format(FMT_FULL) + " ~ " +
-            Instant.ofEpochMilli(range.second).atZone(Zone).format(FMT_SHORT)
-        return WeekPageData(roomMap = roomMap, weekRange = rangeStr)
-    }
-
-    companion object {
-        private val FMT_FULL = DateTimeFormatter.ofPattern("yyyy.MM.dd")
-        private val FMT_SHORT = DateTimeFormatter.ofPattern("MM.dd")
-        private val Zone = ZoneId.systemDefault()
-    }
-
     val uiState: StateFlow<WeekUiState> = repository.getCurrentSemester()
         .flatMapLatest { semester ->
             if (semester == null) {
@@ -157,7 +131,6 @@ class WeekViewModel @Inject constructor(
                     val dow = DateUtils.getDayOfWeek(now)
                     val displayWeek = (if (selectedWeek > 0) selectedWeek else currentWeek)
                         .coerceIn(1, semester.totalWeeks)
-                    val currentPage = buildWeekPage(roomMap, semester, displayWeek)
                     val maxPeriod = schedules.maxOfOrNull { it.endPeriod } ?: 0
                     val hasWeekend = schedules.any { it.dayOfWeek > 5 }
                     WeekUiState(
@@ -167,7 +140,7 @@ class WeekViewModel @Inject constructor(
                         currentDayOfWeek = dow,
                         highlightDayOfWeek = highlightDay,
                         totalWeeks = semester.totalWeeks,
-                        currentPage = currentPage,
+                        roomMap = roomMap,
                         allSchedules = schedules,
                         scheduleChanges = changes,
                         allCourseMap = courseMap,

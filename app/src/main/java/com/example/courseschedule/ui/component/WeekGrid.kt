@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +34,7 @@ import com.example.courseschedule.data.db.entity.Semester
 import com.example.courseschedule.ui.theme.getCourseColorByName
 import com.example.courseschedule.util.DateUtils
 import kotlinx.coroutines.delay
+import java.time.LocalDate
 
 private data class MergedBlock(val course: Course, val schedule: Schedule, val startPeriod: Int, val endPeriod: Int)
 private val FallbackColor = Color.Gray to Color.White
@@ -46,9 +48,10 @@ fun WeekGrid(
     courses: Map<Long, Course>,
     roomMap: Map<Long, String> = emptyMap(),
     semester: Semester?,
+    periodTimes: List<Semester.PeriodTime>,
     highlightDayOfWeek: Int = 0,
     showNowIndicator: Boolean = false,
-    selectedWeek: Int = 1,
+    weekStart: LocalDate?,
     onCellClick: (Course, Schedule) -> Unit,
     onCellLongClick: (dayOfWeek: Int, period: Int) -> Unit,
     onCourseLongClick: (Course, Schedule) -> Unit,
@@ -66,54 +69,38 @@ fun WeekGrid(
     val totalPeriods = semester?.periodCount ?: 12
     val gridBodyHeight = cellHeight * totalPeriods
 
-    // Compute dates for each day of the selected week
-    val weekDates = remember(semester?.startDate, selectedWeek, colCount) {
-        if (semester == null) emptyList()
-        else {
-            val (weekStart, _) = DateUtils.getWeekRange(semester.startDate, selectedWeek)
-            (0 until colCount).map { dayOffset ->
-                val cal = java.util.Calendar.getInstance().apply {
-                    timeInMillis = weekStart
-                    add(java.util.Calendar.DAY_OF_MONTH, dayOffset)
-                }
-                cal.get(java.util.Calendar.DAY_OF_MONTH)
-            }
-        }
+    val weekDates = remember(weekStart, colCount) {
+        if (weekStart == null) emptyList()
+        else List(colCount) { offset -> weekStart.plusDays(offset.toLong()).dayOfMonth }
     }
+    val monthText = weekStart?.let { "${it.monthValue}月" }.orEmpty()
 
-    // Get month for the period column header
-    val monthText = remember(semester?.startDate, selectedWeek) {
-        if (semester == null) ""
-        else {
-            val (weekStart, _) = DateUtils.getWeekRange(semester.startDate, selectedWeek)
-            val cal = java.util.Calendar.getInstance().apply { timeInMillis = weekStart }
-            "${cal.get(java.util.Calendar.MONTH) + 1}\u6708"
-        }
-    }
-
-    val (startTimes, endTimes) = remember(semester) {
-        val times = semester?.getPeriodTimes() ?: Semester.defaultPeriodTimes()
-        times.map { it.start } to times.map { it.end }
+    val (startTimes, endTimes) = remember(periodTimes) {
+        periodTimes.map { it.start } to periodTimes.map { it.end }
     }
 
     // remember key 直接用对象引用（List/Map equals）：同周切回命中缓存，内容变化深比一次；
     // 避免 hashCode 作 key 的碰撞风险与每次重组 O(n) 重算
-    val colBlocks = remember(schedules, courses, totalPeriods, colCount) { Array(colCount) { col ->
-        val daySchedules = schedules.filter { it.dayOfWeek == col + 1 }.sortedBy { it.startPeriod }
-        val groups = daySchedules.groupBy { it.courseId * 100000 + it.weekType * 10000 + it.startWeek * 100 + it.endWeek }
-        val result = mutableListOf<MergedBlock>()
-        for (groupSchedules in groups.values) {
-            val merged = mutableListOf<Pair<Int, Int>>()
-            for (s in groupSchedules) {
-                val last = merged.lastOrNull()
-                if (last != null && last.second + 1 == s.startPeriod) merged[merged.lastIndex] = last.first to s.endPeriod
-                else merged.add(s.startPeriod to s.endPeriod)
+    val colBlocks = remember(schedules, courses, colCount) {
+        val schedulesByDay = schedules.groupBy { it.dayOfWeek }
+        Array(colCount) { col ->
+            val daySchedules = schedulesByDay[col + 1].orEmpty().sortedBy { it.startPeriod }
+            val groups = daySchedules.groupBy { it.courseId * 100000 + it.weekType * 10000 + it.startWeek * 100 + it.endWeek }
+            val result = mutableListOf<MergedBlock>()
+            for (groupSchedules in groups.values) {
+                val merged = mutableListOf<Pair<Int, Int>>()
+                for (s in groupSchedules) {
+                    val last = merged.lastOrNull()
+                    if (last != null && last.second + 1 == s.startPeriod) merged[merged.lastIndex] = last.first to s.endPeriod
+                    else merged.add(s.startPeriod to s.endPeriod)
+                }
+                val course = courses[groupSchedules.first().courseId] ?: continue
+                val base = groupSchedules.first()
+                for ((sp, ep) in merged) result.add(MergedBlock(course, base.copy(startPeriod = sp, endPeriod = ep), sp, ep))
             }
-            val course = courses[groupSchedules.first().courseId] ?: continue
-            val base = groupSchedules.first()
-            for ((sp, ep) in merged) result.add(MergedBlock(course, base.copy(startPeriod = sp, endPeriod = ep), sp, ep))
+            result.sortedBy { it.startPeriod }
         }
-        result.sortedBy { it.startPeriod } } }
+    }
 
     // 按课程名哈希取色：与课程数量/排序无关，增删课程不会让整张课表重新染色，
     // 且与今日页卡片同色（两处共用 getCourseColorByName）
@@ -121,11 +108,7 @@ fun WeekGrid(
         courses.values.map { it.name }.distinct().associateWith { getCourseColorByName(it) }
     }
 
-    val occupied = remember(schedules, courses, totalPeriods, colCount) {
-        Array(totalPeriods) { row ->
-            BooleanArray(colCount) { col -> colBlocks[col].any { it.startPeriod <= row + 1 && it.endPeriod >= row + 1 } }
-        }
-    }
+    val currentOnCellLongClick by rememberUpdatedState(onCellLongClick)
 
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     // 7 天视图横向空间紧张：收窄节次列、减小块间距与内边距，给课程名让出更多宽度；字号不变，靠增加行数显示更多
@@ -301,13 +284,13 @@ fun WeekGrid(
                 modifier = Modifier
                     .offset(x = periodColWidthDp, y = 0.dp)
                     .size(colWidthDp.dp * colCount, gridBodyHeight)
-                    .pointerInput(totalPeriods, colCount) {
+                    .pointerInput(totalPeriods, colCount, colWidthDp, colBlocks) {
                         detectTapGestures(
                             onLongPress = { offset ->
                                 val col = (offset.x / colWidthDp.dp.toPx()).toInt().coerceIn(0, colCount - 1)
-                                val row = (offset.y / cellHeight.toPx()).toInt().coerceIn(0, totalPeriods - 1)
-                                if (!occupied[row][col]) {
-                                    onCellLongClick(col + 1, row + 1)
+                                val period = (offset.y / cellHeight.toPx()).toInt().coerceIn(0, totalPeriods - 1) + 1
+                                if (colBlocks[col].none { period in it.startPeriod..it.endPeriod }) {
+                                    currentOnCellLongClick(col + 1, period)
                                 }
                             }
                         )

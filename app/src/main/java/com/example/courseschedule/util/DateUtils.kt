@@ -79,8 +79,10 @@ object DateUtils {
     }
 
     // 节次时间统一来自 semester（DB 中 periodTimesJson）；无学期时才回退内置默认值
-    fun getPeriodTimeRange(startPeriod: Int, endPeriod: Int, semester: Semester?): String {
-        val times = semester?.getPeriodTimes() ?: Semester.defaultPeriodTimes()
+    fun getPeriodTimeRange(startPeriod: Int, endPeriod: Int, semester: Semester?): String =
+        getPeriodTimeRange(startPeriod, endPeriod, semester?.getPeriodTimes() ?: Semester.defaultPeriodTimes())
+
+    internal fun getPeriodTimeRange(startPeriod: Int, endPeriod: Int, times: List<Semester.PeriodTime>): String {
         val start = times.getOrNull(startPeriod - 1)?.start ?: "??:??"
         val end = times.getOrNull(endPeriod - 1)?.end ?: "??:??"
         return "$start-$end"

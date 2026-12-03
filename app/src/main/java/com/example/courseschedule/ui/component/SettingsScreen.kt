@@ -1,12 +1,14 @@
 package com.example.courseschedule.ui.component
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Palette
@@ -15,10 +17,13 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -72,6 +77,9 @@ fun SettingsScreen(
     // 拖动中的本地预览值：仅覆盖本页，避免每帧写全局触发全 App 重排
     var fontScale by remember { mutableFloatStateOf(SettingsPrefs.getFontScale()) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showGuide by rememberSaveable { mutableStateOf(false) }
+    val settingsScrollState = rememberScrollState()
+    BackHandler(enabled = showGuide) { showGuide = false }
     var checkState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -129,20 +137,31 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("\u8bbe\u7f6e", fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
+                title = { Text(if (showGuide) "使用指南" else "设置", fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { if (showGuide) showGuide = false else onBack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "\u8fd4\u56de")
+                    }
+                },
+                actions = {
+                    if (!showGuide) {
+                        IconButton(onClick = { showGuide = true }) {
+                            Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = "使用指南")
+                        }
                     }
                 }
             )
         }
     ) { padding ->
+        if (showGuide) {
+            SettingsGuide(Modifier.padding(padding))
+            return@Scaffold
+        }
         Column(
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(settingsScrollState)
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -391,5 +410,36 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
+    }
+}
+
+@Composable
+private fun SettingsGuide(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        GuideSection(
+            "日历圆点",
+            "有考试或单次课程调整的日期会显示一个小圆点。仅有普通课程的日期不显示圆点。点击日期可查看当天安排。"
+        )
+        GuideSection(
+            "Excel 导入与导出",
+            "在设置中下载 Excel 模板，每行填写一个时段，例如「星期一第1-2节{1-16周}」。导出 Excel 会保存当前学期的周期课表，可在 Excel 中打开或重新导入。"
+        )
+        GuideSection(
+            "JSON 备份与恢复",
+            "换机时，先在旧手机导出 JSON 备份，再在新手机选择「从文件恢复」。备份包含各学期的课表、考试和单次调课。恢复会替换本机课表数据，设置中可以撤销上一次恢复。"
+        )
+    }
+}
+
+@Composable
+private fun GuideSection(title: String, description: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        Text(description, style = MaterialTheme.typography.bodyMedium)
     }
 }

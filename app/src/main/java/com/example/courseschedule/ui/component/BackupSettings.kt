@@ -82,9 +82,7 @@ fun BackupSettings(
                     if (template) XlsxCourseWriter.write(it) else exportSemester(it)
                 }
             }
-            message = if (template) {
-                "Excel 模板已保存。每行填写一个时段，例如：星期一第1-2节{1-16周}。"
-            } else "当前学期的周期课表已导出，可用 Excel 打开或重新导入。"
+            message = if (template) "Excel 模板已保存" else "当前学期的课表已导出"
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -111,8 +109,6 @@ fun BackupSettings(
                 exportTemplate = false
                 exportExcel.launch("CourseSchedule-${LocalDate.now()}.xlsx")
             }) { Text("导出当前学期为 Excel") }
-            Text("Excel 包含周期排课。换机时可导出包含考试和单次调课的 JSON 备份。",
-                style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { export.launch("CourseSchedule-backup-${LocalDate.now()}.json") }) {
                 Text("导出备份")
             }

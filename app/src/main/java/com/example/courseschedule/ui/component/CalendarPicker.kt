@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.example.courseschedule.util.DateUtils
 import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.*
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -46,13 +47,14 @@ fun CalendarPicker(
     currentYear: Int,
     todayMillis: Long,
     selectedDate: LocalDate,
+    isDateSelected: Boolean,
     semesterStartMillis: Long,
     totalWeeks: Int,
     onDayClick: (Long) -> Unit,
     onMonthChange: (Int, Int) -> Unit,
     onDayLongPress: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier,
-    changedDays: Set<Long> = emptySet()
+    markedDays: Set<Long> = emptySet()
 ) {
     val dows = listOf("\u4e00", "\u4e8c", "\u4e09", "\u56db", "\u4e94", "\u516d", "\u65e5")
     // 跟手位移：拖动实时平移月历（graphicsLayer 合成变换，无重绘）
@@ -193,33 +195,37 @@ fun CalendarPicker(
                     selectedDate = selectedDate,
                     onDayClick = onDayClick,
                     onDayLongPress = onDayLongPress,
-                    changedDays = changedDays
+                    markedDays = markedDays
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
         val today = Instant.ofEpochMilli(todayMillis).atZone(ZoneId.systemDefault()).toLocalDate()
-        val weekRangeText = remember(firstDay, lastDay, today) {
-            if (today !in firstDay..lastDay) {
-                "学期范围 · $firstDay 至 $lastDay"
+        val weekDate = if (isDateSelected) selectedDate else today
+        val weekRangeText = remember(firstDay, lastDay, weekDate, isDateSelected) {
+            val label = if (isDateSelected) "${weekDate.monthValue}月${weekDate.dayOfMonth}日" else "当前"
+            if (weekDate !in firstDay..lastDay) {
+                "$label · 假期"
             } else {
-                val currentWeek = ((today.toEpochDay() - firstDay.toEpochDay()) / 7).toInt() + 1
-                val monday = firstDay.plusWeeks((currentWeek - 1).toLong())
+                val weekOffset = ChronoUnit.WEEKS.between(firstDay, weekDate)
+                val monday = firstDay.plusWeeks(weekOffset)
                 val end = monday.plusDays(6)
                 val shortDate = DateTimeFormatter.ofPattern("MM.dd")
-                "当前：第${currentWeek}周 · ${monday.format(shortDate)} 至 ${end.format(shortDate)}"
+                "$label · 第${weekOffset + 1}周 · ${monday.format(shortDate)} 至 ${end.format(shortDate)}"
             }
         }
+        val colors = MaterialTheme.colorScheme
         Text(
             weekRangeText,
             fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .background(if (isDateSelected) colors.secondaryContainer else colors.surfaceContainerLow)
                 .padding(8.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = if (isDateSelected) colors.onSecondaryContainer else colors.onSurfaceVariant
         )
     }
 }
@@ -233,7 +239,7 @@ private fun MonthGrid(
     selectedDate: LocalDate,
     onDayClick: (Long) -> Unit,
     onDayLongPress: ((Long) -> Unit)?,
-    changedDays: Set<Long>
+    markedDays: Set<Long>
 ) {
     val cal = remember(year, month) {
         Calendar.getInstance().apply {
@@ -295,10 +301,10 @@ private fun MonthGrid(
                         }
                         val date = LocalDate.of(year, month + 1, d)
                         val isSelected = date == selectedDate
-                        val changed = date.toEpochDay() in changedDays
+                        val isMarked = date.toEpochDay() in markedDays
                         val cellModifier = Modifier.weight(1f).height(cellHeight).semantics {
                             selected = isSelected
-                            if (changed) stateDescription = "有课程调整"
+                            if (isMarked) stateDescription = "有考试或课程调整"
                         }
                         Box(
                             modifier = if (onDayLongPress != null) {
@@ -329,15 +335,16 @@ private fun MonthGrid(
                                     ),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(d.toString(), fontSize = 12.sp, color = fg)
+                                    Text(d.toString(), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = fg)
                                 }
                             } else {
-                                Text(d.toString(), fontSize = 12.sp, color = fg)
+                                Text(d.toString(), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = fg)
                             }
-                            if (changed) {
+                            if (isMarked) {
+                                val dotColor = if (isToday) fg.copy(alpha = 0.6f) else fg
                                 Box(
                                     Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp)
-                                        .size(4.dp).background(fg, CircleShape)
+                                        .size(4.dp).background(dotColor, CircleShape)
                                 )
                             }
                         }
