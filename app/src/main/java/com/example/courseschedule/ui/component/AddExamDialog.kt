@@ -3,7 +3,6 @@ package com.example.courseschedule.ui.component
 import android.app.DatePickerDialog
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -37,7 +36,9 @@ fun AddExamDialog(
     onDismiss: () -> Unit,
     onConfirm: (courseId: Long, examDate: Long, reminderHours: Int, notes: String?) -> Unit,
     editingExam: Exam? = null,
-    onDelete: (() -> Unit)? = null
+    onDelete: (() -> Unit)? = null,
+    saving: Boolean = false,
+    saveError: String? = null
 ) {
     val isEditing = editingExam != null
 
@@ -76,7 +77,7 @@ fun AddExamDialog(
     val context = LocalContext.current
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -85,7 +86,7 @@ fun AddExamDialog(
                     modifier = Modifier.weight(1f)
                 )
                 if (isEditing && onDelete != null) {
-                    IconButton(onClick = {
+                    IconButton(enabled = !saving, onClick = {
                         onDelete()
                         onDismiss()
                     }) {
@@ -107,7 +108,9 @@ fun AddExamDialog(
                     )
                 } else {
                     Text("\u5173\u8054\u8bfe\u7a0b", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    ExposedDropdownMenuBox(
+                    if (courses.size == 1) {
+                        Text(courses.single().name, style = MaterialTheme.typography.titleMedium)
+                    } else ExposedDropdownMenuBox(
                         expanded = courseExpanded,
                         onExpandedChange = { courseExpanded = it }
                     ) {
@@ -132,11 +135,9 @@ fun AddExamDialog(
                     }
 
                     Text("\u8003\u8bd5\u65e5\u671f", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(
-                        value = dateFormat.format(Date(buildDateMillis())),
-                        onValueChange = {},
-                        readOnly = true,
-                        modifier = Modifier.fillMaxWidth().clickable {
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
                             DatePickerDialog(
                                 context,
                                 { _, y, m, d ->
@@ -147,7 +148,7 @@ fun AddExamDialog(
                                 year, month, day
                             ).show()
                         }
-                    )
+                    ) { Text(dateFormat.format(Date(buildDateMillis()))) }
 
                     Text("\u8003\u8bd5\u65f6\u95f4", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     ScrollTimePicker(
@@ -174,6 +175,7 @@ fun AddExamDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             }
         },
@@ -188,11 +190,11 @@ fun AddExamDialog(
                         notes.ifBlank { null }
                     )
                 },
-                enabled = courses.isNotEmpty() && selectedCourseIndex in courses.indices
+                enabled = !saving && selectedCourseIndex in courses.indices
             ) { Text(if (isEditing) "\u4fdd\u5b58" else "\u786e\u5b9a") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("\u53d6\u6d88") }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text("\u53d6\u6d88") }
         }
     )
 }

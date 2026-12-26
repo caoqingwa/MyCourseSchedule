@@ -31,9 +31,120 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
+import java.time.LocalDate
+import java.time.ZoneId
 
 @RunWith(AndroidJUnit4::class)
 class CourseTransferTest {
+    @Test
+    fun editingAndRemovingLastSlotKeepsCourseAndExam() = runBlocking {
+        withRepository { repository, context ->
+            val repo = repository()
+            val vm = WeekViewModel(repo, context)
+            try {
+                val semesterId = repo.insertSemester(Semester(name = "学期", startDate = 0, totalWeeks = 20))
+                repo.registerCourse(semesterId, "实习", "")
+                val id = repo.getCoursesBySemester(semesterId).first().single().id
+                val examId = repo.insertExam(Exam(courseId = id, examDate = 1_800_000_000_000L))
+                vm.addSchedulesToCourse(id, 2, setOf(1, 3, 5), 1, 2, "A101")
+                vm.updateCourseInfo(id, "生产实习", "王老师")
+                val slot = repo.getSchedulesByCourse(id).single()
+                vm.updateCourseAndSchedule(id, slot.id, "实习", "", "B202", 3, setOf(2, 4, 7), 3, 4,
+                    updateCourseInfo = false)
+                val updated = repo.getSchedulesByCourse(id)
+                assertEquals(setOf(2, 4, 7), updated.map { it.startWeek }.toSet())
+                vm.deleteSchedule(updated.first().id, keepCourse = true)
+                assertTrue(repo.getSchedulesByCourse(id).isEmpty())
+                assertEquals("生产实习", repo.getCourseById(id)?.name)
+                assertEquals("王老师", repo.getCourseById(id)?.teacher)
+                assertEquals(id, repo.getExamDao().getById(examId)?.courseId)
+            } finally {
+                vm.viewModelScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun importingACatalogCourseDoesNotCreateASlotOrDuplicateTheCourse() = runBlocking {
+        withRepository { repository, context ->
+            val repo = repository()
+            val viewModel = WeekViewModel(repo, context)
+            try {
+                val semesterId = repo.insertSemester(Semester(name = "学期", startDate = 0, totalWeeks = 20))
+                SettingsPrefs.selectSemester(semesterId)
+                val workbook = ParsedCourseImport(listOf(ImportedCourse("生产实习", "教师", emptyList(), 2)), emptyList())
+                val preview = viewModel.previewImport(workbook)
+                assertEquals(0, preview.scheduleCount)
+                assertEquals(1, preview.registrationsWithoutConflicts.size)
+                val result = viewModel.importParsedCourses(semesterId, preview.registrationsWithoutConflicts, emptyList())
+                assertEquals(1, result.registeredCount)
+                val course = repo.getCoursesBySemester(semesterId).first().single()
+                assertEquals("生产实习", course.name)
+                assertEquals("教师", course.teacher)
+                assertTrue(repo.getSchedulesByCourse(course.id).isEmpty())
+                assertTrue(viewModel.previewImport(workbook).registrations.isEmpty())
+                assertEquals(0, viewModel.importParsedCourses(semesterId, preview.registrations, emptyList()).registeredCount)
+                assertEquals(1, repo.getCoursesBySemester(semesterId).first().size)
+            } finally {
+                viewModel.viewModelScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun registeredCourseCanAddOneDateAfterItsRegularClassesEnd() = runBlocking {
+        withRepository { repository, _ ->
+            val repo = repository()
+            val start = LocalDate.of(2026, 9, 9)
+            val semesterId = repo.insertSemester(Semester(
+                name = "学期", startDate = start.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(), totalWeeks = 4
+            ))
+            repo.registerCourse(semesterId, " 实习 ", "")
+            val course = repo.getCoursesBySemester(semesterId).first().single()
+            assertEquals("实习", course.name)
+            assertTrue(repo.getSchedulesByCourse(course.id).isEmpty())
+
+            val original = Schedule(courseId = course.id, dayOfWeek = 3, startPeriod = 1, endPeriod = 2, startWeek = 1, endWeek = 1)
+            val originalId = repo.insertSchedule(original)
+            val target = LocalDate.of(2026, 9, 26)
+            assertTrue(repo.scheduleCourseOnDate(semesterId, course.id, target, 4, 4, "实训室", false).isEmpty())
+            val slots = repo.getSchedulesByCourse(course.id)
+            assertEquals(original.copy(id = originalId), slots.single { it.id == originalId })
+            val extra = slots.single { it.id != originalId }
+            assertEquals(6, extra.dayOfWeek)
+            assertEquals(3, extra.startWeek)
+            assertEquals(3, extra.endWeek)
+            assertEquals(4, extra.startPeriod)
+            assertEquals("实训室", extra.roomId?.let { repo.getRoomById(it)?.name })
+            assertTrue(runCatching {
+                repo.scheduleCourseOnDate(semesterId, course.id, target, 4, 4, "另一间", true)
+            }.isFailure)
+            assertEquals(1, repo.getCoursesBySemester(semesterId).first().size)
+            assertEquals(2, repo.getSchedulesByCourse(course.id).size)
+        }
+    }
+
+    @Test
+    fun addingAnotherSlotKeepsOneCourseAndSeparateRooms() = runBlocking {
+        withRepository { repository, _ ->
+            val repo = repository()
+            val semesterId = repo.insertSemester(Semester(name = "学期", startDate = 0, totalWeeks = 20))
+            val course = Course(semesterId = semesterId, name = "数学", teacher = "教师", color = "0")
+            val first = Schedule(courseId = 0, dayOfWeek = 1, startPeriod = 1, endPeriod = 2, startWeek = 1, endWeek = 16)
+            val second = first.copy(startPeriod = 4, endPeriod = 5)
+            val courseId = repo.insertCourseWithSchedules(course, listOf(first), "教室 A")
+            assertEquals(courseId, repo.insertCourseWithSchedules(course, listOf(second), "教室 B", courseId))
+            assertTrue(runCatching { repo.insertCourseWithSchedules(course, listOf(second), "教室 C", courseId) }.isFailure)
+
+            assertEquals(1, repo.getCoursesBySemester(semesterId).first().size)
+            val slots = repo.getSchedulesByCourse(courseId).sortedBy { it.startPeriod }
+            assertEquals(listOf(1, 4), slots.map { it.startPeriod })
+            val rooms = repo.getAllRoomsOnce().associate { it.id to it.name }
+            assertEquals(listOf("教室 A", "教室 B"), slots.map { slot -> slot.roomId?.let(rooms::get) })
+            assertFalse("教室 C" in rooms.values)
+        }
+    }
+
     @Test
     fun unsuccessfulRestoreLeavesPreviousUndoAvailableAfterRepositoryRecreation() = runBlocking {
         withRepository { repository, _ ->

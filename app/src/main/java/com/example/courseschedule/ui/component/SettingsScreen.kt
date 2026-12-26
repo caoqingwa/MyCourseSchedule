@@ -3,6 +3,7 @@ package com.example.courseschedule.ui.component
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import kotlin.math.roundToInt
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
@@ -71,11 +75,6 @@ fun SettingsScreen(
     onImport: () -> Unit,
     onClearAll: () -> Unit
 ) {
-    val outerDensity = LocalDensity.current
-    // 全局已应用的字体倍率（含系统 + 存储值）
-    val storedScale by SettingsPrefs.fontScale.collectAsStateWithLifecycle()
-    // 拖动中的本地预览值：仅覆盖本页，避免每帧写全局触发全 App 重排
-    var fontScale by remember { mutableFloatStateOf(SettingsPrefs.getFontScale()) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showGuide by rememberSaveable { mutableStateOf(false) }
     val settingsScrollState = rememberScrollState()
@@ -128,12 +127,6 @@ fun SettingsScreen(
         )
     }
 
-    CompositionLocalProvider(
-        LocalDensity provides Density(
-            density = outerDensity.density,
-            fontScale = outerDensity.fontScale / storedScale.coerceAtLeast(0.1f) * fontScale
-        )
-    ) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -165,35 +158,7 @@ fun SettingsScreen(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ── 字体大小 ──
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("\u5b57\u4f53\u5927\u5c0f", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.weight(1f))
-                        Text("${(fontScale * 100).toInt()}%", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Slider(
-                        value = fontScale,
-                        // 拖动仅更新本地预览；松手一次提交全局，避免每帧全局 Density 重排
-                        onValueChange = { fontScale = it },
-                        onValueChangeFinished = { SettingsPrefs.setFontScale(fontScale) },
-                        valueRange = 0.8f..1.4f,
-                        steps = 5
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("\u5c0f", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("\u6807\u51c6", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("\u5927", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
+            FontSizeCard()
 
             // ── 外观 ──
             Card(
@@ -223,13 +188,14 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("\u4f7f\u7528\u58c1\u7eb8\u53d6\u8272", fontSize = 14.sp)
                             Text(
-                                "\u5f00\u542f\u540e\u4e3b\u8272\u8ddf\u968f\u58c1\u7eb8\uff08Android 12+ \u624d\u751f\u6548\uff09\uff1b\u5173\u95ed\u5219\u7528\u5e94\u7528\u81ea\u5e26\u7684\u7eff\u8272\u4e3b\u9898",
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) "需要 Android 12 或更高版本"
+                                else if (dynamicColor) "强调色跟随系统" else "使用绿色强调色",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
-                            checked = dynamicColor,
+                            checked = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                             enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                             onCheckedChange = { SettingsPrefs.setDynamicColor(it) }
                         )
@@ -410,6 +376,52 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
+}
+
+@Composable
+private fun FontSizeCard() {
+    val followSystem by SettingsPrefs.followSystemFont.collectAsStateWithLifecycle()
+    val stored by SettingsPrefs.fontScale.collectAsStateWithLifecycle()
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.TextFields, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("字体大小", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                    value = followSystem, role = Role.Switch, onValueChange = SettingsPrefs::setFollowSystemFont
+                ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("跟随系统", Modifier.weight(1f), fontSize = 14.sp)
+                Switch(checked = followSystem, onCheckedChange = null)
+            }
+            if (!followSystem) {
+                var preview by remember(stored) { mutableFloatStateOf(stored) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("自定义字号", Modifier.weight(1f), fontSize = 14.sp)
+                    Text("${(preview * 100).roundToInt()}%", color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(
+                    modifier = Modifier.semantics { contentDescription = "自定义字号" },
+                    value = preview,
+                    onValueChange = { preview = it },
+                    onValueChangeFinished = { SettingsPrefs.setFontScale(preview) },
+                    valueRange = 0.8f..1.4f,
+                    steps = 5
+                )
+                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, preview)) {
+                        Text("周一 · 第 1–2 节", fontSize = 16.sp)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -426,8 +438,12 @@ private fun SettingsGuide(modifier: Modifier = Modifier) {
             "有考试或单次课程调整的日期会显示一个小圆点。仅有普通课程的日期不显示圆点。点击日期可查看当天安排。"
         )
         GuideSection(
+            "课程设置",
+            "在学期管理的课程总览中点「设置」，可修改课程名称、教师和考试。用「新增排课」选择星期、周次和节次，用「加课」只安排指定日期的一堂课。每节课的起止时间跟随学期作息。"
+        )
+        GuideSection(
             "Excel 导入与导出",
-            "在设置中下载 Excel 模板，每行填写一个时段，例如「星期一第1-2节{1-16周}」。导出 Excel 会保存当前学期的周期课表，可在 Excel 中打开或重新导入。"
+            "在设置中下载 Excel 模板。上课时间可填「星期一第1-2节{1-16周}」，留空时课程会登记到学期课程总览。导出 Excel 会保存当前学期的周期课表，可在 Excel 中打开或重新导入。"
         )
         GuideSection(
             "JSON 备份与恢复",

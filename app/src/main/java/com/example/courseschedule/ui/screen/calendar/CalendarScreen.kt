@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.courseschedule.data.db.entity.Exam
+import com.example.courseschedule.data.db.entity.ScheduleChange
 import com.example.courseschedule.ui.component.AddExamDialog
 import com.example.courseschedule.ui.component.CalendarPicker
 import com.example.courseschedule.util.NotificationHelper
@@ -56,6 +57,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun CalendarScreen(
     onOpenWeek: (weekNumber: Int, dayOfWeek: Int) -> Unit,
+    onOpenAdjustment: (change: ScheduleChange, existing: Boolean) -> Unit,
     onOpenSettings: () -> Unit = {},
     pendingExamId: Long? = null,
     onPendingExamOpened: () -> Unit = {},
@@ -151,6 +153,7 @@ fun CalendarScreen(
     // 考试列表按课程 id 取名称：建一次 map，避免每个 item 里 O(课程数) 的 find
     val courseMap = remember(state.courses) { state.courses.associateBy { it.id } }
     val summaryDate = selectedDate ?: anchor
+    var showAdjustmentPicker by remember(semester?.id, summaryDate) { mutableStateOf(false) }
     val summaryCourses = remember(summaryDate, state.semester, state.schedules, state.scheduleChanges, zone) {
         state.semester?.let { semester ->
             val start = Instant.ofEpochMilli(semester.startDate).atZone(zone).toLocalDate()
@@ -166,6 +169,57 @@ fun CalendarScreen(
         state.scheduleChanges.filter { it.originalDay == summaryDate.toEpochDay() }
     }
     val schedulesById = remember(state.schedules) { state.schedules.associateBy { it.id } }
+
+    if (showAdjustmentPicker) {
+        val existing = (summaryChanges + summaryCourses.mapNotNull { it.change })
+            .associateBy { it.scheduleId to it.originalDay }
+        val unadjusted = summaryCourses.mapNotNull { occurrence ->
+            val schedule = occurrence.schedule
+            val day = occurrence.originalDay
+            if (occurrence.change != null || (schedule.id to day) in existing) null
+            else ScheduleChange(
+                schedule.id, day, day, schedule.startPeriod, schedule.endPeriod,
+                schedule.roomId?.let { state.rooms[it] }
+            )
+        }
+        val options = (existing.values + unadjusted).mapNotNull { change ->
+            schedulesById[change.scheduleId]?.let { schedule -> schedule to change }
+        }.sortedWith(compareBy({ it.second.originalDay }, { it.first.startPeriod }))
+        AlertDialog(
+            onDismissRequest = { showAdjustmentPicker = false },
+            title = { Text("选择要调整的课") },
+            text = {
+                if (options.isEmpty()) {
+                    Text("这一天没有可调整的课。请在日历上点选原课日期。")
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                        items(options, key = { (_, change) -> "${change.scheduleId}:${change.originalDay}" }) { (schedule, change) ->
+                            val saved = (change.scheduleId to change.originalDay) in existing
+                            val status = when {
+                                !saved -> null
+                                change.targetDay == null -> "已停课"
+                                change.keepOriginal -> "已补课 · ${LocalDate.ofEpochDay(change.targetDay)}"
+                                else -> "已改期 · ${LocalDate.ofEpochDay(change.targetDay)}"
+                            }
+                            ListItem(
+                                headlineContent = { Text(courseMap[schedule.courseId]?.name ?: "课程") },
+                                supportingContent = {
+                                    val date = LocalDate.ofEpochDay(change.originalDay)
+                                    Text("原课 $date · 第 ${schedule.startPeriod}–${schedule.endPeriod} 节" +
+                                        (status?.let { "\n$it" } ?: ""))
+                                },
+                                modifier = Modifier.clickable {
+                                    showAdjustmentPicker = false
+                                    onOpenAdjustment(change, saved)
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAdjustmentPicker = false }) { Text("关闭") } }
+        )
+    }
 
     var systemNotificationsEnabled by remember {
         mutableStateOf(NotificationHelper.canShowExamReminders(context))
@@ -416,6 +470,7 @@ fun CalendarScreen(
                                 }
                             }
                         }
+                        FilledTonalButton(onClick = { showAdjustmentPicker = true }) { Text("调课 / 补课") }
                         if (summaryCourses.isEmpty() && summaryExams.isEmpty() && summaryChanges.isEmpty()) {
                             Text("当天没有安排", style = MaterialTheme.typography.bodySmall)
                         }

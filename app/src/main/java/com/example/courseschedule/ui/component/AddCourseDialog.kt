@@ -33,37 +33,51 @@ import androidx.compose.ui.unit.sp
 import com.example.courseschedule.util.DateUtils
 import com.example.courseschedule.util.toggleWeekPattern
 import com.example.courseschedule.util.weeksForSpan
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+internal data class CourseDraft(
+    val name: String,
+    val teacher: String,
+    val room: String,
+    val day: Int,
+    val weeks: Set<Int>,
+    val startPeriod: Int,
+    val endPeriod: Int
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddCourseDialog(
+internal fun AddCourseDialog(
     dayOfWeek: Int,
     period: Int,
     currentWeek: Int,
     totalWeeks: Int,
     periodCount: Int = 12,
     weekDays: Int = 5,
+    initial: CourseDraft? = null,
     checkConflicts: suspend (dayOfWeek: Int, weeks: Set<Int>, startPeriod: Int, endPeriod: Int) -> List<Pair<String, Int>> = { _, _, _, _ -> emptyList() },
     onDismiss: () -> Unit,
-    onConfirm: (name: String, teacher: String, room: String, dayOfWeek: Int, weeks: Set<Int>, startPeriod: Int, endPeriod: Int) -> Unit,
+    onConfirm: suspend (draft: CourseDraft, addAnother: Boolean) -> Unit,
 ) {
     val dayNames = if (weekDays == 7) DateUtils.DAY_NAMES_7 else DateUtils.DAY_NAMES_5
-    var selectedDay by remember { mutableIntStateOf(dayOfWeek.coerceIn(1, dayNames.size)) }
-    var name by remember { mutableStateOf("") }
+    var selectedDay by remember { mutableIntStateOf((initial?.day ?: dayOfWeek).coerceIn(1, dayNames.size)) }
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var nameError by remember { mutableStateOf(false) }
-    var teacher by remember { mutableStateOf("") }
-    var room by remember { mutableStateOf("") }
+    var teacher by remember { mutableStateOf(initial?.teacher.orEmpty()) }
+    var room by remember { mutableStateOf(initial?.room.orEmpty()) }
     var selectedWeeks by remember {
-        mutableStateOf((currentWeek.coerceIn(1, totalWeeks)..totalWeeks).toSet())
+        mutableStateOf(initial?.weeks ?: (currentWeek.coerceIn(1, totalWeeks)..totalWeeks).toSet())
     }
     var weeksError by remember { mutableStateOf(false) }
-    var startPeriod by remember { mutableStateOf(period.toString()) }
-    var endPeriod by remember { mutableStateOf(minOf(period + 1, periodCount).toString()) }
+    var startPeriod by remember { mutableStateOf((initial?.startPeriod ?: period).toString()) }
+    var endPeriod by remember { mutableStateOf((initial?.endPeriod ?: minOf(period + 1, periodCount)).toString()) }
     var conflicts by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
-    var checkingConflicts by remember { mutableStateOf(false) }
-    var showConflictWarning by remember { mutableStateOf(false) }
+    var continuationDraft by remember { mutableStateOf<CourseDraft?>(null) }
+    var pending by remember { mutableStateOf<Pair<CourseDraft, Boolean>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val spVal = startPeriod.toIntOrNull()
@@ -76,25 +90,66 @@ fun AddCourseDialog(
     val periodLabel = if (displayStart == displayEnd) "\u7b2c${displayStart}\u8282"
     else "\u7b2c${displayStart}-${displayEnd}\u8282"
 
-    if (showConflictWarning) {
+    fun runSubmission(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        saveError = null
+        scope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IllegalArgumentException) {
+                saveError = e.message ?: "保存课程失败，请重试"
+            } catch (_: Exception) {
+                saveError = "保存课程失败，请重试"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun checkAndSave(draft: CourseDraft, addAnother: Boolean) {
+        runSubmission {
+            conflicts = checkConflicts(draft.day, draft.weeks, draft.startPeriod, draft.endPeriod)
+            if (conflicts.isEmpty()) onConfirm(draft, addAnother)
+            else pending = draft to addAnother
+        }
+    }
+
+    fun submit(addAnother: Boolean) {
+        nameError = name.isBlank()
+        weeksError = selectedWeeks.isEmpty()
+        if (busy || nameError || weeksError || periodError) return
+        val draft = CourseDraft(name.trim(), teacher.trim(), room.trim(), selectedDay, selectedWeeks, displayStart, displayEnd)
+        if (initial != null && draft.copy(room = initial.room) == initial) {
+            saveError = "请先调整星期、节次或周次"
+            return
+        }
+        if (addAnother) continuationDraft = draft
+        else checkAndSave(draft, addAnother = false)
+    }
+
+    pending?.let { (draft, addAnother) ->
         ConflictWarningDialog(
             conflicts = conflicts,
             confirmLabel = "\u7ee7\u7eed\u6dfb\u52a0",
-            onDismiss = { showConflictWarning = false },
+            onDismiss = { pending = null },
             onConfirm = {
-                showConflictWarning = false
-                onConfirm(
-                    name.trim(), teacher.trim(), room.trim(), selectedDay, selectedWeeks,
-                    startPeriod.toIntOrNull() ?: period, endPeriod.toIntOrNull() ?: period
-                )
+                pending = null
+                runSubmission { onConfirm(draft, addAnother) }
             }
         )
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = {
-            Text("\u6dfb\u52a0\u8bfe\u7a0b - ${dayNames.getOrElse(selectedDay - 1) { "?" }} $periodLabel")
+            val title = if (initial == null) "添加课程" else "添加其他时段"
+            Column {
+                Text("$title - ${dayNames.getOrElse(selectedDay - 1) { "?" }} $periodLabel")
+                saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+            }
         },
         text = {
             Column(
@@ -105,20 +160,23 @@ fun AddCourseDialog(
                 DaySelectorRow(
                     dayNames = dayNames,
                     selectedDay = selectedDay,
-                    onSelect = { selectedDay = it }
+                    onSelect = { if (!busy) selectedDay = it }
                 )
                 OutlinedTextField(
                     value = name, onValueChange = { name = it; nameError = false },
+                    enabled = !busy,
                     label = { Text("\u8bfe\u7a0b\u540d\u79f0") },
                     singleLine = true, isError = nameError, modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = teacher, onValueChange = { teacher = it },
+                    enabled = !busy,
                     label = { Text("\u6559\u5e08") },
                     singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = room, onValueChange = { room = it },
+                    enabled = !busy,
                     label = { Text("\u6559\u5ba4") },
                     singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
@@ -126,7 +184,7 @@ fun AddCourseDialog(
                     PeriodField(
                         label = "起节",
                         valueText = startPeriod,
-                        onValueTextChange = { startPeriod = it },
+                        onValueTextChange = { if (!busy) startPeriod = it },
                         periodCount = periodCount,
                         isError = spVal != null && (spVal < 1 || spVal > periodCount),
                         modifier = Modifier.weight(1f)
@@ -134,7 +192,7 @@ fun AddCourseDialog(
                     PeriodField(
                         label = "正节",
                         valueText = endPeriod,
-                        onValueTextChange = { endPeriod = it },
+                        onValueTextChange = { if (!busy) endPeriod = it },
                         periodCount = periodCount,
                         isError = epVal != null && (epVal < 1 || epVal > periodCount),
                         modifier = Modifier.weight(1f)
@@ -152,41 +210,37 @@ fun AddCourseDialog(
                     totalWeeks = totalWeeks,
                     selectedWeeks = selectedWeeks,
                     weeksError = weeksError,
-                    onSelectionChange = { selectedWeeks = it; weeksError = false }
+                    onSelectionChange = { if (!busy) { selectedWeeks = it; weeksError = false } }
                 )
             }
         },
         confirmButton = {
-            TextButton(enabled = !checkingConflicts, onClick = {
-                if (name.isBlank()) {
-                    nameError = true
-                } else if (selectedWeeks.isEmpty()) {
-                    weeksError = true
-                } else if (!periodError && !checkingConflicts) {
-                    val trimmedName = name.trim()
-                    val trimmedTeacher = teacher.trim()
-                    val trimmedRoom = room.trim()
-                    val weeks = selectedWeeks
-                    val sp = startPeriod.toIntOrNull() ?: period
-                    val ep = endPeriod.toIntOrNull() ?: period
-                    checkingConflicts = true
-                    scope.launch {
-                        try {
-                            conflicts = checkConflicts(selectedDay, weeks, sp, ep)
-                            if (conflicts.isEmpty()) {
-                                onConfirm(trimmedName, trimmedTeacher, trimmedRoom, selectedDay, weeks, sp, ep)
-                            } else {
-                                showConflictWarning = true
-                            }
-                        } finally {
-                            checkingConflicts = false
-                        }
-                    }
-                }
-            }) { Text("\u786e\u5b9a") }
+            TextButton(enabled = !busy, onClick = { submit(addAnother = false) }) { Text("确定") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("\u53d6\u6d88") } }
+        dismissButton = {
+            Row {
+                TextButton(enabled = !busy, onClick = { submit(addAnother = true) }) { Text("添加其他时段") }
+                TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }
+            }
+        }
     )
+
+    continuationDraft?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { continuationDraft = null },
+            title = { Text("保存并添加其他时段？") },
+            text = { Text("保存当前时段后，下一份表单会带入已填的课程信息和排课时间。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    continuationDraft = null
+                    checkAndSave(draft, addAnother = true)
+                }) { Text("保存并继续") }
+            },
+            dismissButton = {
+                TextButton(onClick = { continuationDraft = null }) { Text("取消") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -487,165 +541,163 @@ fun EditCourseDialog(
     periodCount: Int = 12,
     weekDays: Int = 5,
     initialWeeks: Set<Int>? = null,
-    checkConflicts: suspend (weeks: Set<Int>, startPeriod: Int, endPeriod: Int) -> List<Pair<String, Int>> = { _, _, _ -> emptyList() },
+    editCourseInfo: Boolean = true,
+    checkConflicts: suspend (day: Int, weeks: Set<Int>, startPeriod: Int, endPeriod: Int) -> List<Pair<String, Int>>,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, teacher: String, room: String, dayOfWeek: Int, weeks: Set<Int>, startPeriod: Int, endPeriod: Int) -> Unit,
-    onDelete: () -> Unit
+    onConfirm: suspend (name: String, teacher: String, room: String, dayOfWeek: Int, weeks: Set<Int>, startPeriod: Int, endPeriod: Int) -> Unit,
+    onDelete: (suspend () -> Unit)? = null
 ) {
-    val dayNames = if (weekDays == 7) DateUtils.DAY_NAMES_7 else DateUtils.DAY_NAMES_5
+    val dayNames = if (weekDays == 7 || dayOfWeek > 5) DateUtils.DAY_NAMES_7 else DateUtils.DAY_NAMES_5
+    var selectedDay by remember { mutableIntStateOf(dayOfWeek) }
     var name by remember { mutableStateOf(courseName) }
     var nameError by remember { mutableStateOf(false) }
     var teacher by remember { mutableStateOf(courseTeacher) }
     var room by remember { mutableStateOf(courseRoom) }
-    val defaultWeeks = remember(initialWeeks, startWeek, endWeek, weekType, totalWeeks) {
-        (initialWeeks ?: weeksForSpan(startWeek, endWeek, weekType))
-            .filter { it in 1..totalWeeks }.toSet()
+    var selectedWeeks by remember {
+        mutableStateOf((initialWeeks ?: weeksForSpan(startWeek, endWeek, weekType)).filter { it in 1..totalWeeks }.toSet())
     }
-    var selectedWeeks by remember { mutableStateOf(defaultWeeks) }
     var weeksError by remember { mutableStateOf(false) }
     var sPeriod by remember { mutableStateOf(startPeriod.toString()) }
     var ePeriod by remember { mutableStateOf(endPeriod.toString()) }
     var conflicts by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
-    var checkingConflicts by remember { mutableStateOf(false) }
-    var showConflictWarning by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<CourseDraft?>(null) }
+    var busy by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    val spVal = sPeriod.toIntOrNull()
-    val epVal = ePeriod.toIntOrNull()
-    val periodError = (spVal != null && (spVal < 1 || spVal > periodCount)) ||
-            (epVal != null && (epVal < 1 || epVal > periodCount)) ||
-            (spVal != null && epVal != null && spVal > epVal)
-    val displayStart = spVal ?: startPeriod
-    val displayEnd = epVal ?: endPeriod
-    val periodLabel = if (displayStart == displayEnd) "\u7b2c${displayStart}\u8282"
-    else "\u7b2c${displayStart}-${displayEnd}\u8282"
+    val first = sPeriod.toIntOrNull() ?: startPeriod
+    val last = ePeriod.toIntOrNull() ?: endPeriod
+    val periodError = sPeriod.toIntOrNull() == null || ePeriod.toIntOrNull() == null ||
+        first !in 1..last || last > periodCount
+    val periodLabel = if (first == last) "第${first}节" else "第${first}–${last}节"
 
-    if (showDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("\u786e\u8ba4\u5220\u9664") },
-            text = { Text("\u786e\u5b9a\u8981\u5220\u9664\u201c${courseName}\u201d\u5728\u8be5\u65f6\u95f4\u6bb5\u7684\u5168\u90e8\u5468\u6b21\u5417\uff1f\u6b64\u64cd\u4f5c\u4e0d\u53ef\u64a4\u9500\u3002") },
-            confirmButton = {
-                TextButton(onClick = { onDelete(); showDeleteConfirm = false }) {
-                    Text("\u5220\u9664", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("\u53d6\u6d88") } }
-        )
+    fun perform(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        saveError = null
+        scope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IllegalArgumentException) {
+                saveError = e.message ?: "排课信息有误"
+            } catch (_: Exception) {
+                saveError = "操作失败，请重试"
+            } finally {
+                busy = false
+            }
+        }
     }
 
-    if (showConflictWarning) {
-        ConflictWarningDialog(
-            conflicts = conflicts,
-            confirmLabel = "\u7ee7\u7eed\u4fdd\u5b58",
-            onDismiss = { showConflictWarning = false },
-            onConfirm = {
-                showConflictWarning = false
-                onConfirm(
-                    name.trim(), teacher.trim(), room.trim(), dayOfWeek, selectedWeeks,
-                    sPeriod.toIntOrNull() ?: startPeriod, ePeriod.toIntOrNull() ?: endPeriod
-                )
-            }
-        )
+    suspend fun save(draft: CourseDraft) {
+        onConfirm(draft.name, draft.teacher, draft.room, draft.day, draft.weeks, draft.startPeriod, draft.endPeriod)
+        onDismiss()
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = {
-            Text("\u7f16\u8f91\u8bfe\u7a0b - ${dayNames.getOrElse(dayOfWeek - 1) { "?" }} $periodLabel")
+            Column {
+                val title = if (onDelete == null) "新增排课" else "编辑排课"
+                Text("$title · ${dayNames.getOrElse(selectedDay - 1) { "?" }} $periodLabel")
+                saveError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+            }
         },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (editCourseInfo) {
+                    OutlinedTextField(
+                        value = name, onValueChange = { name = it; nameError = false }, enabled = !busy,
+                        label = { Text("课程名称") }, singleLine = true, isError = nameError, modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = teacher, onValueChange = { teacher = it }, enabled = !busy,
+                        label = { Text("教师") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                DaySelectorRow(dayNames, selectedDay, onSelect = { if (!busy) selectedDay = it })
                 OutlinedTextField(
-                    value = name, onValueChange = { name = it; nameError = false },
-                    label = { Text("\u8bfe\u7a0b\u540d\u79f0") },
-                    singleLine = true, isError = nameError, modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = teacher, onValueChange = { teacher = it },
-                    label = { Text("\u6559\u5e08") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = room, onValueChange = { room = it },
-                    label = { Text("\u6559\u5ba4") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                    value = room, onValueChange = { room = it }, enabled = !busy,
+                    label = { Text("教室") }, singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     PeriodField(
-                        label = "起节",
-                        valueText = sPeriod,
-                        onValueTextChange = { sPeriod = it },
-                        periodCount = periodCount,
-                        isError = spVal != null && (spVal < 1 || spVal > periodCount),
-                        modifier = Modifier.weight(1f)
+                        label = "起节", valueText = sPeriod, onValueTextChange = { if (!busy) sPeriod = it },
+                        periodCount = periodCount, isError = first !in 1..periodCount, modifier = Modifier.weight(1f)
                     )
                     PeriodField(
-                        label = "正节",
-                        valueText = ePeriod,
-                        onValueTextChange = { ePeriod = it },
-                        periodCount = periodCount,
-                        isError = epVal != null && (epVal < 1 || epVal > periodCount),
-                        modifier = Modifier.weight(1f)
+                        label = "止节", valueText = ePeriod, onValueTextChange = { if (!busy) ePeriod = it },
+                        periodCount = periodCount, isError = last !in 1..periodCount, modifier = Modifier.weight(1f)
                     )
                 }
-                if (spVal != null && epVal != null && spVal > epVal) {
-                    Text(
-                        "\u8d77\u8282\u4e0d\u80fd\u5927\u4e8e\u6b63\u8282",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
+                if (periodError) {
+                    Text("请检查起止节次", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                 }
                 WeekSelectionSection(
                     totalWeeks = totalWeeks,
                     selectedWeeks = selectedWeeks,
                     weeksError = weeksError,
-                    onSelectionChange = { selectedWeeks = it; weeksError = false }
+                    onSelectionChange = { if (!busy) { selectedWeeks = it; weeksError = false } }
                 )
             }
         },
         confirmButton = {
-            TextButton(enabled = !checkingConflicts, onClick = {
-                if (name.isBlank()) {
-                    nameError = true
-                } else if (selectedWeeks.isEmpty()) {
-                    weeksError = true
-                } else if (!periodError && !checkingConflicts) {
-                    val trimmedName = name.trim()
-                    val trimmedTeacher = teacher.trim()
-                    val trimmedRoom = room.trim()
-                    val weeks = selectedWeeks
-                    val sp = sPeriod.toIntOrNull() ?: startPeriod
-                    val ep = ePeriod.toIntOrNull() ?: endPeriod
-                    checkingConflicts = true
-                    scope.launch {
-                        try {
-                            conflicts = checkConflicts(weeks, sp, ep)
-                            if (conflicts.isEmpty()) {
-                                onConfirm(trimmedName, trimmedTeacher, trimmedRoom, dayOfWeek, weeks, sp, ep)
-                            } else {
-                                showConflictWarning = true
-                            }
-                        } finally {
-                            checkingConflicts = false
-                        }
+            TextButton(enabled = !busy, onClick = {
+                nameError = editCourseInfo && name.isBlank()
+                weeksError = selectedWeeks.isEmpty()
+                if (!nameError && !weeksError && !periodError) {
+                    val draft = CourseDraft(name.trim(), teacher.trim(), room.trim(), selectedDay, selectedWeeks, first, last)
+                    perform {
+                        conflicts = checkConflicts(draft.day, draft.weeks, draft.startPeriod, draft.endPeriod)
+                        if (conflicts.isEmpty()) save(draft) else pending = draft
                     }
                 }
-            }) { Text("\u4fdd\u5b58") }
+            }) { Text("保存") }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { showDeleteConfirm = true }) {
-                    Text("\u5220\u9664", color = MaterialTheme.colorScheme.error)
+                if (onDelete != null) {
+                    TextButton(enabled = !busy, onClick = { showDeleteConfirm = true }) {
+                        Text("移除时段", color = MaterialTheme.colorScheme.error)
+                    }
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("\u53d6\u6d88") }
+                TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }
             }
         }
     )
+
+    if (showDeleteConfirm && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("移除这个排课时段？") },
+            text = {
+                val effect = if (editCourseInfo) "若这是最后一个时段，课程和关联考试也会删除。"
+                    else "课程和关联考试将保留。"
+                Text("将移除「$courseName」在这个时段的全部周次。$effect")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    perform { onDelete(); onDismiss() }
+                }) { Text("移除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") } }
+        )
+    }
+    pending?.let { draft ->
+        ConflictWarningDialog(
+            conflicts = conflicts,
+            confirmLabel = "继续保存",
+            onDismiss = { pending = null },
+            onConfirm = {
+                pending = null
+                perform { save(draft) }
+            }
+        )
+    }
 }

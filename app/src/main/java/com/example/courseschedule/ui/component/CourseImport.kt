@@ -2,16 +2,27 @@ package com.example.courseschedule.ui.component
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -19,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.example.courseschedule.data.importer.CourseImportResult
 import com.example.courseschedule.data.importer.ImportedCourse
@@ -28,6 +41,7 @@ import com.example.courseschedule.data.importer.ParsedCourseImport
 import com.example.courseschedule.data.importer.XlsxCourseParser
 import com.example.courseschedule.data.importer.XlsxCourseWriter
 import com.example.courseschedule.ui.screen.week.WeekViewModel.ImportPreview
+import com.example.courseschedule.util.DateUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -88,15 +102,6 @@ fun CourseImportFlow(
         }
     }
 
-    progress?.let { label ->
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text(label) },
-            text = { CircularProgressIndicator() },
-            confirmButton = {}
-        )
-    }
-
     if (worksheets.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { worksheets = emptyList() },
@@ -104,12 +109,14 @@ fun CourseImportFlow(
             text = {
                 LazyColumn(Modifier.heightIn(max = 320.dp)) {
                     items(worksheets) { sheet ->
-                        TextButton(onClick = {
-                            worksheets = emptyList()
-                            perform("正在准备导入预览") { prepare(sheet) }
-                        }) {
-                            Text("${sheet.name} · ${sheet.data.courses.size} 条课程记录")
-                        }
+                        ListItem(
+                            headlineContent = { Text(sheet.name) },
+                            supportingContent = { Text("${sheet.data.courses.size} 条课程记录") },
+                            modifier = Modifier.clickable {
+                                worksheets = emptyList()
+                                perform("正在准备导入预览") { prepare(sheet) }
+                            }
+                        )
                     }
                 }
             },
@@ -119,104 +126,136 @@ fun CourseImportFlow(
 
     preview?.let { plan ->
         var applyUpdates by remember(plan) { mutableStateOf(false) }
-        var showUpdates by remember(plan) { mutableStateOf(plan.courses.isEmpty()) }
-        var showIssues by remember(plan) { mutableStateOf(plan.courses.isEmpty()) }
+        var includeConflicts by remember(plan) { mutableStateOf(false) }
+        var showCourses by remember(plan) { mutableStateOf(false) }
+        var showUpdates by remember(plan) { mutableStateOf(false) }
+        var showIssues by remember(plan) { mutableStateOf(false) }
         var showConflicts by remember(plan) { mutableStateOf(false) }
-        val conflictCount = plan.conflictedSlots.size
+        val conflictCount = plan.scheduleCount - plan.scheduleCountWithoutConflicts
+        val courses = if (includeConflicts) plan.courses else plan.coursesWithoutConflicts
+        val registrations = if (includeConflicts) plan.registrations else plan.registrationsWithoutConflicts
+        val count = if (includeConflicts) plan.scheduleCount else plan.scheduleCountWithoutConflicts
+        val updates = if (applyUpdates) plan.updates else emptyList()
+        val hasOptions = plan.scheduleCount > 0 || plan.catalogCourses.isNotEmpty() || plan.updates.isNotEmpty()
+        val hasSelection = count > 0 || registrations.isNotEmpty() || updates.isNotEmpty()
+        val busy = progress != null
 
-        fun save(skipConflicts: Boolean) {
-            val updates = if (applyUpdates) plan.updates else emptyList()
-            preview = null
+        fun save() {
             perform("正在保存课表") {
-                val courses = if (skipConflicts) withContext(Dispatchers.Default) {
-                    plan.courses.mapNotNull { course ->
-                        val schedules = course.schedules.filterNot { (course.sourceRow to it) in plan.conflictedSlots }
-                        if (schedules.isEmpty()) null else course.copy(schedules = schedules)
-                    }
-                } else plan.courses
-                result = importCourses(plan.semesterId, courses, updates)
+                result = importCourses(plan.semesterId, courses + registrations, updates)
+                preview = null
             }
         }
 
         AlertDialog(
-            onDismissRequest = { preview = null },
-            title = { Text("导入课程确认") },
+            onDismissRequest = { if (!busy) preview = null },
+            title = { Text("导入预览") },
             text = {
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     item {
-                        Text("${plan.semesterName} · 可新增 ${plan.scheduleCount} 个时段")
-                        if (plan.duplicates > 0) Text("重复时段将跳过（${plan.duplicates}）")
-                    }
-                    items(plan.courses.take(8)) { Text("• ${it.name}", maxLines = 1) }
-                    if (plan.courses.size > 8) item { Text("共 ${plan.courses.size} 条课程记录") }
-                    if (plan.updates.isNotEmpty()) {
-                        item {
-                            TextButton(onClick = { showUpdates = !showUpdates }) {
-                                Text(if (showUpdates) "收起已有排课变更" else "查看已有排课变更（${plan.updates.size}）")
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().toggleable(
-                                    value = applyUpdates, role = Role.Checkbox, onValueChange = { applyUpdates = it }
-                                ),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(checked = applyUpdates, onCheckedChange = null)
-                                Text("应用 ${plan.updates.size} 项教师或教室变更")
-                            }
-                        }
-                        if (showUpdates) items(plan.updates) { Text(it.description) }
-                    }
-                    if (plan.issues.isNotEmpty()) {
-                        item {
-                            TextButton(onClick = { showIssues = !showIssues }) {
-                                Text(if (showIssues) "收起跳过项" else "查看跳过项（${plan.issues.size}）")
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = MaterialTheme.shapes.medium
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("导入到 ${plan.semesterName}", style = MaterialTheme.typography.bodyMedium)
+                                val outcome = buildList {
+                                    if (count > 0) add("新增 $count 个时段")
+                                    if (registrations.isNotEmpty()) add("登记 ${registrations.size} 门未排课课程")
+                                    if (updates.isNotEmpty()) add("更新 ${updates.size} 项已有信息")
+                                }.joinToString("，").ifEmpty {
+                                    when {
+                                        conflictCount > 0 -> "跳过冲突后没有可导入的时段"
+                                        plan.updates.isNotEmpty() -> "本次仅有已有信息变更"
+                                        else -> "没有待导入的课程或时段"
+                                    }
+                                }
+                                Text(outcome, style = MaterialTheme.typography.titleMedium)
+                                if (plan.duplicates > 0) {
+                                    Text("自动跳过 ${plan.duplicates} 个重复时段", style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
-                        if (showIssues) items(plan.issues) { Text("第 ${it.row} 行 · ${it.reason}") }
                     }
                     if (conflictCount > 0) {
                         item {
-                            Text("$conflictCount 个排课时段存在冲突", color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { showConflicts = !showConflicts }) {
-                                Text(if (showConflicts) "收起冲突明细" else "查看冲突明细")
+                            val label = if (includeConflicts) "将导入 $conflictCount 个冲突时段" else "跳过 $conflictCount 个冲突时段"
+                            ImportDetailsHeader(label, showConflicts) { showConflicts = !showConflicts }
+                            ImportOption("也导入冲突时段", includeConflicts, enabled = !busy) { includeConflicts = it }
+                            if (includeConflicts) {
+                                Text("导入后这些课程会在课表上重叠。", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error)
                             }
                         }
                         if (showConflicts) items(plan.conflicts) {
                             val slot = it.schedule
-                            val day = "一二三四五六日"[slot.dayOfWeek - 1]
-                            Text(
-                                "第 ${it.sourceRow} 行 · ${it.importedCourseName} 与 ${it.existingName}" +
-                                    "（周$day 第 ${slot.startPeriod}–${slot.endPeriod} 节）",
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            val day = DateUtils.DAY_NAMES_7[slot.dayOfWeek - 1]
+                            ImportDetail("第 ${it.sourceRow} 行 · ${it.importedCourseName} 与 ${it.existingName}\n" +
+                                "$day 第 ${slot.startPeriod}–${slot.endPeriod} 节")
                         }
+                    }
+                    if (plan.updates.isNotEmpty()) {
+                        item {
+                            ImportDetailsHeader("教师或教室变更（${plan.updates.size} 项）", showUpdates) { showUpdates = !showUpdates }
+                            ImportOption("应用变更", applyUpdates, enabled = !busy) { applyUpdates = it }
+                        }
+                        if (showUpdates) items(plan.updates) { ImportDetail(it.description) }
+                    }
+                    if (courses.isNotEmpty() || registrations.isNotEmpty()) {
+                        item { ImportDetailsHeader("待导入课程", showCourses) { showCourses = !showCourses } }
+                        if (showCourses) {
+                            items(courses) { ImportDetail("${it.name} · ${it.schedules.size} 个时段") }
+                            items(registrations) { ImportDetail("${it.name} · 未排课") }
+                        }
+                    }
+                    if (plan.issues.isNotEmpty()) {
+                        item {
+                            ImportDetailsHeader("跳过项（${plan.issues.size}）", showIssues) { showIssues = !showIssues }
+                        }
+                        if (showIssues) items(plan.issues) { ImportDetail("第 ${it.row} 行 · ${it.reason}") }
                     }
                 }
             },
             confirmButton = {
-                TextButton(enabled = plan.scheduleCount > 0 || applyUpdates, onClick = { save(false) }) {
-                    Text(if (conflictCount > 0) "全部导入" else if (plan.scheduleCount > 0) "导入" else "更新")
+                if (hasOptions) {
+                    Button(enabled = hasSelection && !busy, onClick = ::save) {
+                        Text(when {
+                            count > 0 && registrations.isNotEmpty() -> "确认导入"
+                            count > 0 -> "导入 $count 个时段"
+                            registrations.isNotEmpty() -> "导入 ${registrations.size} 门课程"
+                            updates.isNotEmpty() -> "更新 ${updates.size} 项"
+                            else -> "导入"
+                        })
+                    }
+                } else {
+                    TextButton(onClick = { preview = null }) { Text("关闭") }
                 }
             },
             dismissButton = {
-                Row {
-                    if (conflictCount > 0) {
-                        TextButton(
-                            enabled = plan.scheduleCount > conflictCount || applyUpdates,
-                            onClick = { save(true) }
-                        ) { Text("跳过冲突导入") }
-                    }
-                    TextButton(onClick = { preview = null }) { Text("取消") }
-                }
+                if (hasOptions) TextButton(enabled = !busy, onClick = { preview = null }) { Text("取消") }
             }
         )
     }
 
+    progress?.let { label ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(label) },
+            text = { CircularProgressIndicator() },
+            confirmButton = {}
+        )
+    }
     result?.let {
+        val summary = buildList {
+            if (it.scheduleCount > 0) add("为 ${it.courseCount} 门课程新增 ${it.scheduleCount} 个时段")
+            if (it.registeredCount > 0) add("已登记 ${it.registeredCount} 门未排课课程，可在学期课程总览查看")
+            if (it.updateCount > 0) add("更新 ${it.updateCount} 项已有信息")
+        }.joinToString("\n")
         AlertDialog(
             onDismissRequest = { result = null },
             title = { Text("导入完成") },
-            text = { Text("导入 ${it.courseCount} 门课程的 ${it.scheduleCount} 个时段，更新 ${it.updateCount} 项已有信息。") },
+            text = { Text(summary.ifEmpty { "课表没有变化。" }) },
             confirmButton = { TextButton(onClick = { result = null }) { Text("确定") } }
         )
     }
@@ -228,4 +267,36 @@ fun CourseImportFlow(
             confirmButton = { TextButton(onClick = { error = null }) { Text("确定") } }
         )
     }
+}
+
+@Composable
+private fun ImportDetailsHeader(label: String, expanded: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
+            .semantics { stateDescription = if (expanded) "已展开" else "已收起" }.heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+    }
+}
+
+@Composable
+private fun ImportOption(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().toggleable(
+            value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange
+        ).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun ImportDetail(text: String) {
+    Text(text, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

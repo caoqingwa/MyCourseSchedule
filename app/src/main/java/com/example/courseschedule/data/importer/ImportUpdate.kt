@@ -26,4 +26,4 @@ sealed interface ImportUpdate {
     }
 }
 
-data class CourseImportResult(val courseCount: Int, val scheduleCount: Int, val updateCount: Int)
+data class CourseImportResult(val courseCount: Int, val scheduleCount: Int, val updateCount: Int, val registeredCount: Int = 0)

@@ -34,7 +34,7 @@ data class ParsedCourseImport(val courses: List<ImportedCourse>, val issues: Lis
 data class ImportWorksheet(val name: String, val data: ParsedCourseImport)
 
 /**
- * 解析包含「课程名称」和「上课时间」表头的工作表，保留 Excel 原始行号。
+ * 解析带「课程名称」表头的工作表，保留 Excel 原始行号。
  */
 object XlsxCourseParser {
     private const val MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
@@ -99,7 +99,7 @@ object XlsxCourseParser {
             rowsToCourses(rows)?.let { ImportWorksheet(name, it) }
         }
         require(matches.isNotEmpty()) {
-            "未找到同时包含「课程名称」和「上课时间」的工作表，可在设置下载 Excel 模板"
+            "未找到包含「课程名称」的工作表，可在设置下载 Excel 模板"
         }
         return matches
     }
@@ -255,10 +255,13 @@ object XlsxCourseParser {
 
     /** 表头行 + 数据行 -> 课程列表 */
     private fun rowsToCourses(rows: List<Pair<Int, List<String>>>): ParsedCourseImport? {
-        val headerIndex = rows.indexOfFirst { (_, cells) ->
+        val scheduleHeader = rows.indexOfFirst { (_, cells) ->
             val names = cells.map { it.trim() }.toSet()
             HEADER_ALIASES.getValue("name").any(names::contains) &&
                 HEADER_ALIASES.getValue("time").any(names::contains)
+        }
+        val headerIndex = if (scheduleHeader >= 0) scheduleHeader else rows.indexOfFirst { (_, cells) ->
+            cells.any { it.trim() in HEADER_ALIASES.getValue("name") }
         }
         if (headerIndex < 0) return null
         val header = rows[headerIndex].second
@@ -275,7 +278,7 @@ object XlsxCourseParser {
         }
         val nameIdx = colMap["name"] ?: error("缺少课程名称列")
         val teacherIdx = colMap["teacher"] ?: -1
-        val timeIdx = colMap["time"] ?: error("缺少上课时间列")
+        val timeIdx = colMap["time"] ?: -1
         val placeIdx = colMap["place"] ?: -1
         val courses = mutableListOf<ImportedCourse>()
         val issues = mutableListOf<ImportRowIssue>()
@@ -287,13 +290,13 @@ object XlsxCourseParser {
                 continue
             }
 
-            val timeRaw = row.getOrNull(timeIdx)?.trim() ?: ""
+            val teacher = row.getOrNull(teacherIdx)?.trim().orEmpty()
+            val timeRaw = row.getOrNull(timeIdx)?.trim().orEmpty()
             if (timeRaw.isEmpty()) {
-                issues.add(ImportRowIssue(number, "缺少上课时间"))
+                courses.add(ImportedCourse(name, teacher, emptyList(), number))
                 continue
             }
 
-            val teacher = row.getOrNull(teacherIdx)?.trim() ?: ""
             val segments = timeRaw.split(';')
             val place = row.getOrNull(placeIdx).orEmpty()
             val places = if (segments.size == 1) listOf(place.trim()) else place.split(';').map { it.trim() }

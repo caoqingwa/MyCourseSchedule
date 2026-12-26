@@ -88,15 +88,17 @@ fun WeekGrid(
             val groups = daySchedules.groupBy { it.courseId * 100000 + it.weekType * 10000 + it.startWeek * 100 + it.endWeek }
             val result = mutableListOf<MergedBlock>()
             for (groupSchedules in groups.values) {
-                val merged = mutableListOf<Pair<Int, Int>>()
-                for (s in groupSchedules) {
-                    val last = merged.lastOrNull()
-                    if (last != null && last.second + 1 == s.startPeriod) merged[merged.lastIndex] = last.first to s.endPeriod
-                    else merged.add(s.startPeriod to s.endPeriod)
-                }
                 val course = courses[groupSchedules.first().courseId] ?: continue
-                val base = groupSchedules.first()
-                for ((sp, ep) in merged) result.add(MergedBlock(course, base.copy(startPeriod = sp, endPeriod = ep), sp, ep))
+                val merged = mutableListOf<MergedBlock>()
+                for (schedule in groupSchedules) {
+                    val last = merged.lastOrNull()
+                    if (last != null && last.endPeriod + 1 == schedule.startPeriod && last.schedule.roomId == schedule.roomId) {
+                        merged[merged.lastIndex] = last.copy(endPeriod = schedule.endPeriod)
+                    } else {
+                        merged.add(MergedBlock(course, schedule, schedule.startPeriod, schedule.endPeriod))
+                    }
+                }
+                result.addAll(merged)
             }
             result.sortedBy { it.startPeriod }
         }

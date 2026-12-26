@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 object SettingsPrefs {
     private const val PREFS_NAME = "settings"
     private const val KEY_FONT_SCALE = "font_scale"
+    private const val KEY_FOLLOW_SYSTEM_FONT = "follow_system_font"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
 
@@ -21,6 +22,8 @@ object SettingsPrefs {
 
     private lateinit var prefs: SharedPreferences
     private val _fontScale = MutableStateFlow(1.0f)
+    private val _followSystemFont = MutableStateFlow(true)
+    val followSystemFont: StateFlow<Boolean> = _followSystemFont
     private val _themeMode = MutableStateFlow(THEME_SYSTEM)
     // 默认跟随壁纸取色（Android 12+），与 v2.17 及更早版本表现一致；
     // 关闭后改用应用自带的绿色主题。
@@ -37,6 +40,7 @@ object SettingsPrefs {
     fun init(context: Context) {
         prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _fontScale.value = prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.8f, 1.4f)
+        _followSystemFont.value = prefs.getBoolean(KEY_FOLLOW_SYSTEM_FONT, _fontScale.value == 1f)
         _themeMode.value = prefs.getInt(KEY_THEME_MODE, THEME_SYSTEM).coerceIn(THEME_SYSTEM, THEME_DARK)
         _dynamicColor.value = prefs.getBoolean(KEY_DYNAMIC_COLOR, true)
         _weekListView.value = prefs.getBoolean("week_list_view", false)
@@ -48,7 +52,10 @@ object SettingsPrefs {
         prefs.edit().putLong("selected_semester_id", id).apply()
     }
 
-    fun getFontScale(): Float = _fontScale.value
+    fun setFollowSystemFont(enabled: Boolean) {
+        _followSystemFont.value = enabled
+        prefs.edit().putBoolean(KEY_FOLLOW_SYSTEM_FONT, enabled).apply()
+    }
 
     fun setWeekListView(enabled: Boolean) {
         _weekListView.value = enabled

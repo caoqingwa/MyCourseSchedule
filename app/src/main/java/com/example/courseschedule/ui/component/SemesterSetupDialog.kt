@@ -46,7 +46,8 @@ fun SemesterSetupDialog(
     onLoadPreset: (Semester) -> Unit,
     onDeletePreset: (Semester) -> Unit,
     onCreateSemester: (() -> Unit)? = null,
-    onImportClick: (() -> Unit)? = null
+    onImportClick: (() -> Unit)? = null,
+    onOpenCourses: (() -> Unit)? = null
 ) {
     val cal = Calendar.getInstance().apply {
         timeInMillis = if (creating) System.currentTimeMillis() else semester?.startDate ?: System.currentTimeMillis()
@@ -131,6 +132,9 @@ fun SemesterSetupDialog(
             }
             onCreateSemester?.let { action ->
                 TextButton(onClick = action) { Text("新建学期") }
+            }
+            onOpenCourses?.let { action ->
+                FilledTonalButton(onClick = action, modifier = Modifier.fillMaxWidth()) { Text("学期课程总览") }
             }
 
             // Presets
@@ -352,7 +356,7 @@ fun SemesterSetupDialog(
                 ) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),

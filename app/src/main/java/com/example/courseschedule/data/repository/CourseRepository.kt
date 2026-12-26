@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.courseschedule.util.SettingsPrefs
 import com.example.courseschedule.util.DateUtils
+import com.example.courseschedule.util.scheduleOccurrences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +26,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.OutputStream
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.*
 import javax.inject.Inject
@@ -143,7 +145,30 @@ class CourseRepository @Inject constructor(
     fun getCoursesBySemester(semesterId: Long): Flow<List<Course>> = courseDao.getBySemester(semesterId)
     suspend fun getCourseById(id: Long): Course? = courseDao.getById(id)
     suspend fun insertCourse(course: Course): Long = courseDao.insert(course)
+
+    suspend fun registerCourse(semesterId: Long, name: String, teacher: String) = database.withTransaction {
+        val courseName = name.trim()
+        val teacherName = teacher.trim()
+        require(courseName.isNotEmpty()) { "请输入课程名称" }
+        require(semesterDao.getById(semesterId) != null) { "学期已不存在" }
+        require(courseDao.getBySemester(semesterId).first().none { it.name == courseName && it.teacher == teacherName }) {
+            "本学期已有这门课程"
+        }
+        courseDao.insert(Course(semesterId = semesterId, name = courseName, teacher = teacherName, color = "0"))
+        Unit
+    }
     suspend fun updateCourse(course: Course) = courseDao.update(course)
+
+    suspend fun updateCourseInfo(courseId: Long, name: String, teacher: String) = database.withTransaction {
+        val course = requireNotNull(courseDao.getById(courseId)) { "课程已不存在" }
+        val courseName = name.trim()
+        val teacherName = teacher.trim()
+        require(courseName.isNotEmpty()) { "请输入课程名称" }
+        require(courseDao.getBySemester(course.semesterId).first().none {
+            it.id != courseId && it.name == courseName && it.teacher == teacherName
+        }) { "本学期已有这门课程" }
+        courseDao.update(course.copy(name = courseName, teacher = teacherName))
+    }
     suspend fun deleteCourse(course: Course) = courseDao.delete(course)
 
     fun getSchedulesBySemester(semesterId: Long): Flow<List<Schedule>> = scheduleDao.getBySemester(semesterId)
@@ -171,40 +196,97 @@ class CourseRepository @Inject constructor(
     suspend fun deleteExpiredExams(beforeMillis: Long) = examDao.deleteExpired(beforeMillis)
 
     /** 删除单个排课时段；若该课程已无其他时段则连同课程一并删除，并回收空教室 */
-    @Transaction
-    suspend fun deleteScheduleWithCourseIfOrphan(scheduleId: Long) {
-        val schedule = scheduleDao.getById(scheduleId) ?: return
+    suspend fun deleteScheduleWithCourseIfOrphan(scheduleId: Long, keepCourse: Boolean = false) = database.withTransaction {
+        val schedule = scheduleDao.getById(scheduleId) ?: return@withTransaction
         val group = scheduleDao.getByCourse(schedule.courseId).filter {
             it.dayOfWeek == schedule.dayOfWeek && it.startPeriod == schedule.startPeriod &&
                 it.endPeriod == schedule.endPeriod && it.roomId == schedule.roomId
         }
         group.forEach { scheduleDao.delete(it) }
-        if (scheduleDao.getByCourse(schedule.courseId).isEmpty()) {
+        if (!keepCourse && scheduleDao.getByCourse(schedule.courseId).isEmpty()) {
             courseDao.getById(schedule.courseId)?.let { courseDao.delete(it) }
         }
         roomDao.deleteUnused()
+        Unit
     }
 
     /** 回收不再被任何时段引用的教室（编辑清空教室后调用） */
     suspend fun deleteUnusedRooms() = roomDao.deleteUnused()
 
-    @Transaction
     suspend fun insertCourseWithSchedules(
         course: Course,
-        schedules: List<Schedule>
-    ): Long {
-        val courseId = courseDao.insert(course)
-        for (schedule in schedules) {
-            scheduleDao.insert(schedule.copy(courseId = courseId))
+        schedules: List<Schedule>,
+        roomName: String,
+        existingCourseId: Long? = null
+    ): Long = database.withTransaction {
+        val existing = existingCourseId?.let { courseDao.getById(it) }?.takeIf {
+            it.semesterId == course.semesterId && it.name == course.name && it.teacher == course.teacher
         }
-        return courseId
+        val pending = if (existing == null) schedules else schedules.filterNot { schedule ->
+            scheduleDao.findDuplicate(
+                existing.id, schedule.dayOfWeek, schedule.startPeriod, schedule.endPeriod,
+                schedule.startWeek, schedule.endWeek, schedule.weekType
+            ) != null
+        }
+        require(pending.isNotEmpty()) { "该课程已有这一时段，请调整星期、节次或周次" }
+        val roomId = roomName.takeIf { it.isNotBlank() }?.let {
+            insertRoom(Room(name = it)).also { id -> check(id > 0) { "无法保存教室" } }
+        }
+        val courseId = existing?.id ?: courseDao.insert(course)
+        for (schedule in pending) {
+            scheduleDao.insert(schedule.copy(courseId = courseId, roomId = roomId))
+        }
+        courseId
+    }
+
+    suspend fun appendCourseSchedules(courseId: Long, schedules: List<Schedule>, room: String) = database.withTransaction {
+        val course = requireNotNull(courseDao.getById(courseId)) { "课程已不存在" }
+        insertCourseWithSchedules(course, schedules, room, courseId)
+    }
+
+    suspend fun scheduleCourseOnDate(
+        semesterId: Long,
+        courseId: Long,
+        date: LocalDate,
+        startPeriod: Int,
+        endPeriod: Int,
+        roomName: String,
+        allowConflict: Boolean
+    ): List<String> = database.withTransaction {
+        val semester = requireNotNull(semesterDao.getById(semesterId)) { "学期已不存在" }
+        val course = requireNotNull(courseDao.getById(courseId)?.takeIf { it.semesterId == semesterId }) {
+            "这门课程已不在当前学期"
+        }
+        require(startPeriod in 1..endPeriod && endPeriod <= semester.periodCount) { "请检查起止节次" }
+        val start = Instant.ofEpochMilli(semester.startDate).atZone(ZoneId.systemDefault()).toLocalDate()
+        val offset = date.toEpochDay() - start.toEpochDay() + start.dayOfWeek.value - 1
+        require(offset in 0L until semester.totalWeeks.toLong() * 7) { "请选择学期内的日期" }
+        val overlapping = scheduleOccurrences(
+            date, start, semester.totalWeeks, getSchedulesBySemester(semesterId).first(),
+            getScheduleChanges(semesterId).first()
+        ).map { it.schedule }.filter { it.startPeriod <= endPeriod && it.endPeriod >= startPeriod }
+        require(overlapping.none { it.courseId == courseId && it.startPeriod == startPeriod && it.endPeriod == endPeriod }) {
+            "这门课当天已经安排了相同节次"
+        }
+        if (overlapping.isNotEmpty() && !allowConflict) {
+            val names = getCoursesBySemester(semesterId).first().associate { it.id to it.name }
+            return@withTransaction overlapping.map { names[it.courseId] ?: "课程" }.distinct()
+        }
+        val week = (offset / 7).toInt() + 1
+        val slot = Schedule(
+            courseId = courseId, dayOfWeek = date.dayOfWeek.value,
+            startPeriod = startPeriod, endPeriod = endPeriod, startWeek = week, endWeek = week
+        )
+        insertCourseWithSchedules(course, listOf(slot), roomName.trim(), courseId)
+        emptyList()
     }
 
     suspend fun replaceSchedules(
         course: Course,
         oldSchedules: List<Schedule>,
         newSchedules: List<Schedule>,
-        roomName: String
+        roomName: String,
+        updateCourseInfo: Boolean = true
     ) = database.withTransaction {
         val semester = semesterDao.getById(course.semesterId) ?: return@withTransaction
         val start = Instant.ofEpochMilli(semester.startDate).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -214,7 +296,7 @@ class CourseRepository @Inject constructor(
         val roomId = roomName.trim().takeIf { it.isNotEmpty() }?.let {
             insertRoom(Room(name = it)).also { id -> check(id > 0) { "无法保存教室" } }
         }
-        courseDao.update(course)
+        if (updateCourseInfo) courseDao.update(course)
         oldSchedules.forEach { scheduleDao.delete(it) }
         val replacements = newSchedules.map {
             it to scheduleDao.insert(it.copy(courseId = course.id, roomId = roomId))
@@ -273,12 +355,20 @@ class CourseRepository @Inject constructor(
         }
         val importedNames = mutableSetOf<String>()
         var schedulesImported = 0
-        for ((name, teacher, schedules) in courses) {
+        val (scheduled, catalogOnly) = courses.partition { it.third.isNotEmpty() }
+        for ((name, teacher, schedules) in scheduled) {
             val added = importCourseWithSchedules(semesterId, name, teacher, schedules)
             if (added > 0) importedNames.add(name)
             schedulesImported += added
         }
-        CourseImportResult(importedNames.size, schedulesImported, updates.size)
+        var registered = 0
+        for ((name, teacher) in catalogOnly) {
+            if (courseDao.getByNameInSemester(semesterId, name) == null) {
+                courseDao.insert(Course(semesterId = semesterId, name = name, teacher = teacher, color = "0"))
+                registered++
+            }
+        }
+        CourseImportResult(importedNames.size, schedulesImported, updates.size, registered)
     }
 
     private suspend fun importCourseWithSchedules(

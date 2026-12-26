@@ -2,6 +2,8 @@ package com.example.courseschedule.data.importer
 
 import com.example.courseschedule.data.db.entity.Course
 import com.example.courseschedule.data.db.entity.Schedule
+import com.example.courseschedule.ui.screen.week.WeekViewModel.ImportConflict
+import com.example.courseschedule.ui.screen.week.WeekViewModel.ImportPreview
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,6 +13,27 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class XlsxCourseTest {
+    @Test
+    fun importPreviewCountsExactlyTheSlotsKeptWhenSkippingConflicts() {
+        val conflicting = ImportedSchedule(1, 1, 2, 1, 16, 0, "A101")
+        val safe = conflicting.copy(dayOfWeek = 2)
+        val first = ImportedCourse("数学", "", listOf(conflicting, safe), 3)
+        val second = ImportedCourse("英语", "", listOf(conflicting), 4)
+        val catalogEntry = second.copy(schedules = emptyList(), sourceRow = 5)
+        val conflicts = listOf(
+            ImportConflict(first.name, "课程一", first.sourceRow, conflicting),
+            ImportConflict(first.name, "课程二", first.sourceRow, conflicting),
+            ImportConflict(second.name, "课程一", second.sourceRow, conflicting)
+        )
+        val preview = ImportPreview(listOf(first, second), emptyList(), 0, emptyList(), conflicts, 1, "本学期", listOf(catalogEntry))
+
+        assertEquals(3, preview.scheduleCount)
+        assertEquals(1, preview.scheduleCountWithoutConflicts)
+        assertEquals(listOf(first.copy(schedules = listOf(safe))), preview.coursesWithoutConflicts)
+        assertTrue(preview.registrations.isEmpty())
+        assertEquals(listOf(catalogEntry), preview.registrationsWithoutConflicts)
+    }
+
     @Test
     fun exportedWorkbookCanBeImported() {
         val bytes = ByteArrayOutputStream()
@@ -54,10 +77,19 @@ class XlsxCourseTest {
             .replace("</sheetData>", """
                 <row r="8">
                   <c r="A8" t="inlineStr"><is><t>高等数学</t></is></c>
+                  <c r="B8" t="inlineStr"><is><t>张老师</t></is></c>
+                </row>
+                <row r="9">
+                  <c r="A9" t="inlineStr"><is><t>英语</t></is></c>
+                  <c r="C9" t="inlineStr"><is><t>时间待定</t></is></c>
                 </row>
                 </sheetData>
             """.trimIndent())
-        parts["xl/worksheets/sheet3.xml"] = templateSheet
+        parts["xl/worksheets/sheet3.xml"] = templateSheet.replace("上课时间", "备注")
+            .replace("</sheetData>", """
+                <row r="2"><c r="A2" t="inlineStr"><is><t>生产实习</t></is></c></row>
+                </sheetData>
+            """.trimIndent())
         parts["xl/workbook.xml"] = parts.getValue("xl/workbook.xml").replace(
             "</sheets>", """<sheet name="第二张课表" sheetId="3" r:id="rId3"/>
                 <sheet name="第一张课表" sheetId="2" r:id="rId2"/></sheets>"""
@@ -79,6 +111,8 @@ class XlsxCourseTest {
         }
         val sheets = XlsxCourseParser.parse(workbook.toByteArray().inputStream())
         assertEquals(listOf("第二张课表", "第一张课表"), sheets.map { it.name })
-        assertEquals(listOf(ImportRowIssue(8, "缺少上课时间")), sheets.last().data.issues)
+        assertEquals(listOf(ImportedCourse("生产实习", "", emptyList(), 2)), sheets.first().data.courses)
+        assertEquals(listOf(ImportedCourse("高等数学", "张老师", emptyList(), 8)), sheets.last().data.courses)
+        assertEquals(listOf(ImportRowIssue(9, "无法识别第 1 个上课时段")), sheets.last().data.issues)
     }
 }

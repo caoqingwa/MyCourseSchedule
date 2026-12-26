@@ -35,6 +35,7 @@ import com.example.courseschedule.data.db.entity.Course
 import com.example.courseschedule.data.db.entity.Schedule
 import com.example.courseschedule.data.db.entity.Semester
 import com.example.courseschedule.ui.component.AddCourseDialog
+import com.example.courseschedule.ui.component.CourseDraft
 import com.example.courseschedule.ui.component.CourseScheduleTopBar
 import com.example.courseschedule.ui.component.EditCourseDialog
 import com.example.courseschedule.ui.component.WeekBadge
@@ -47,7 +48,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import com.example.courseschedule.data.db.entity.ScheduleChange
 import com.example.courseschedule.util.weeksForSpan
 import kotlinx.coroutines.flow.collect
 import kotlin.math.abs
@@ -56,8 +56,7 @@ import kotlin.math.abs
 @Composable
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
 fun WeekScreen(
-    onCourseClick: (courseId: Long, scheduleId: Long, originalDay: Long) -> Unit,
-    onOpenStoppedClass: (ScheduleChange) -> Unit = {},
+    onCourseClick: (courseId: Long, scheduleId: Long) -> Unit,
     onOpenSettings: () -> Unit = {},
     autoAddCourse: Boolean = false,
     onAutoAddConsumed: () -> Unit = {},
@@ -82,6 +81,7 @@ fun WeekScreen(
     }
 
     var showAddDialog by remember { mutableStateOf(false) }
+    var nextCourse by remember { mutableStateOf<Pair<Long, CourseDraft>?>(null) }
     var showEditDialog by remember { mutableStateOf(false) }
     var longPressDay by remember { mutableIntStateOf(1) }
     var longPressPeriod by remember { mutableIntStateOf(1) }
@@ -104,6 +104,7 @@ fun WeekScreen(
             nowPeriod in 1..periodCount -> nowPeriod
             else -> 1
         }
+        nextCourse = null
         showAddDialog = true
     }
 
@@ -264,7 +265,7 @@ fun WeekScreen(
                                             else schedule.roomId?.let { state.roomMap[it] }
                                         val time = DateUtils.getPeriodTimeRange(schedule.startPeriod, schedule.endPeriod, periodTimes)
                                         Card(
-                                            onClick = { onCourseClick(course.id, schedule.id, occurrence.originalDay) },
+                                            onClick = { onCourseClick(course.id, schedule.id) },
                                             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                                         ) {
                                             Column(Modifier.padding(12.dp)) {
@@ -280,9 +281,7 @@ fun WeekScreen(
                             items(stopped, key = { "stopped:${it.scheduleId}:${it.originalDay}" }) { entry ->
                                 val schedule = state.allSchedules.firstOrNull { it.id == entry.scheduleId }
                                 val name = schedule?.let { state.allCourseMap[it.courseId]?.name } ?: "课程"
-                                TextButton(onClick = { onOpenStoppedClass(entry) }) {
-                                    Text("${LocalDate.ofEpochDay(entry.originalDay)} · $name 停课")
-                                }
+                                Text("${LocalDate.ofEpochDay(entry.originalDay)} · $name 停课", modifier = Modifier.padding(vertical = 8.dp))
                             }
                             if (occurrences.isEmpty() && stopped.isEmpty()) {
                                 item { Text("本周没有课程", modifier = Modifier.padding(vertical = 16.dp)) }
@@ -335,7 +334,7 @@ fun WeekScreen(
                                 roomMap = rooms,
                                 semester = semester,
                                 periodTimes = periodTimes,
-                                showWeekend = occurrences.any { it.change != null && it.schedule.dayOfWeek > 5 },
+                                showWeekend = occurrences.any { it.schedule.dayOfWeek > 5 },
                                 highlightDayOfWeek = when {
                                     isSettledPage && week == state.selectedWeek && state.highlightDayOfWeek > 0 ->
                                         state.highlightDayOfWeek
@@ -345,12 +344,7 @@ fun WeekScreen(
                                 showNowIndicator = week == state.currentWeek,
                                 weekStart = monday,
                                 modifier = Modifier.fillMaxWidth(),
-                                onCellClick = { course, schedule ->
-                                    val index = active.indexOf(schedule)
-                                    occurrences.getOrNull(index)?.let {
-                                        onCourseClick(course.id, schedule.id, it.originalDay)
-                                    }
-                                },
+                                onCellClick = { course, schedule -> onCourseClick(course.id, schedule.id) },
                                 onCellLongClick = { day, period -> openAddDialogFor(day, period) },
                                 onCourseLongClick = { course, schedule ->
                                     state.allSchedules.firstOrNull { it.id == schedule.id }?.let { original ->
@@ -365,9 +359,10 @@ fun WeekScreen(
                                 }
                                 for (entry in stopped) {
                                     val name = namesBySchedule[entry.scheduleId] ?: "课程"
-                                    TextButton(onClick = { onOpenStoppedClass(entry) }) {
-                                        Text("${LocalDate.ofEpochDay(entry.originalDay)} · $name · 调整或撤销")
-                                    }
+                                    Text(
+                                        "${LocalDate.ofEpochDay(entry.originalDay)} · $name",
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                    )
                                 }
                             }
                             if (active.isEmpty() && stopped.isEmpty()) {
@@ -387,23 +382,31 @@ fun WeekScreen(
     )
 
     if (showAddDialog) {
-        AddCourseDialog(
-            dayOfWeek = longPressDay, period = longPressPeriod,
-            currentWeek = state.selectedWeek, totalWeeks = state.totalWeeks,
-            periodCount = state.semester?.periodCount ?: 12,
-            weekDays = state.semester?.weekDays ?: 5,
-            checkConflicts = { day, weeks, startPeriod, endPeriod ->
-                viewModel.checkConflict(
-                    dayOfWeek = day, startPeriod = startPeriod,
-                    endPeriod = endPeriod, weeks = weeks
-                ).map { it.courseName to it.period }
-            },
-            onDismiss = { showAddDialog = false },
-            onConfirm = { name, teacher, room, day, weeks, startPeriod, endPeriod ->
-                viewModel.addCourse(day, name, teacher, room, weeks, startPeriod, endPeriod)
-                showAddDialog = false
-            }
-        )
+        val previous = nextCourse
+        key(previous) {
+            AddCourseDialog(
+                dayOfWeek = longPressDay, period = longPressPeriod,
+                currentWeek = state.selectedWeek, totalWeeks = state.totalWeeks,
+                periodCount = state.semester?.periodCount ?: 12,
+                weekDays = state.semester?.weekDays ?: 5,
+                initial = previous?.second,
+                checkConflicts = { day, weeks, startPeriod, endPeriod ->
+                    viewModel.checkConflict(
+                        dayOfWeek = day, startPeriod = startPeriod,
+                        endPeriod = endPeriod, weeks = weeks
+                    ).map { it.courseName to it.period }
+                },
+                onDismiss = { showAddDialog = false },
+                onConfirm = { draft, addAnother ->
+                    val courseId = viewModel.addCourse(
+                        draft.day, draft.name, draft.teacher, draft.room, draft.weeks,
+                        draft.startPeriod, draft.endPeriod, existingCourseId = previous?.first
+                    )
+                    if (addAnother) nextCourse = courseId to draft
+                    else showAddDialog = false
+                }
+            )
+        }
     }
 
     val curEditCourse = editCourse
@@ -435,9 +438,9 @@ fun WeekScreen(
             periodCount = state.semester?.periodCount ?: 12,
             weekDays = state.semester?.weekDays ?: 5,
             initialWeeks = initialWeeks,
-            checkConflicts = { weeks, startPeriod, endPeriod ->
+            checkConflicts = { day, weeks, startPeriod, endPeriod ->
                 viewModel.checkConflict(
-                    dayOfWeek = sched.dayOfWeek, startPeriod = startPeriod,
+                    dayOfWeek = day, startPeriod = startPeriod,
                     endPeriod = endPeriod, weeks = weeks, excludeScheduleIds = excludedIds
                 ).map { it.courseName to it.period }
             },
@@ -448,11 +451,9 @@ fun WeekScreen(
                     name = name, teacher = teacher, room = room, dayOfWeek = dayOfWeek, weeks = weeks,
                     startPeriod = startPeriod, endPeriod = endPeriod
                 )
-                showEditDialog = false; editCourse = null; editSchedule = null
             },
             onDelete = {
                 viewModel.deleteSchedule(sched.id)
-                showEditDialog = false; editCourse = null; editSchedule = null
             }
         )
     }

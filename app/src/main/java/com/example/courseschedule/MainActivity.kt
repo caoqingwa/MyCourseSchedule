@@ -32,6 +32,7 @@ import com.example.courseschedule.ui.navigation.NavigationState
 import com.example.courseschedule.ui.component.BottomNavBar
 import com.example.courseschedule.ui.component.CourseImportFlow
 import com.example.courseschedule.ui.component.EditCourseDialog
+import com.example.courseschedule.ui.component.SemesterCoursesDialog
 import com.example.courseschedule.ui.component.SemesterSetupDialog
 import com.example.courseschedule.ui.component.SettingsScreen
 import com.example.courseschedule.ui.screen.detail.CourseDetailSheet
@@ -115,6 +116,7 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
     var pendingExamId by rememberSaveable { mutableStateOf<Long?>(null) }
     var importRequest by remember { mutableIntStateOf(0) }
     val fontScale by SettingsPrefs.fontScale.collectAsStateWithLifecycle()
+    val followSystemFont by SettingsPrefs.followSystemFont.collectAsStateWithLifecycle()
     val density = LocalDensity.current
 
     var editTarget by remember { mutableStateOf<Pair<Course, Schedule>?>(null) }
@@ -150,10 +152,7 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
 
     // 全局字体缩放：覆盖所有页面（今日/周课表/日历/设置/弹窗）
     CompositionLocalProvider(
-        LocalDensity provides Density(
-            density = density.density,
-            fontScale = density.fontScale * fontScale
-        )
+        LocalDensity provides if (followSystemFont) density else Density(density.density, fontScale)
     ) {
     Scaffold(
         bottomBar = {
@@ -194,9 +193,8 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
                     }
                 )
                 1 -> WeekScreen(
-                    onOpenStoppedClass = { adjustment = it to true },
-                    onCourseClick = { courseId, scheduleId, originalDay ->
-                        selectedOriginalDay = originalDay
+                    onCourseClick = { courseId, scheduleId ->
+                        selectedOriginalDay = null
                         selectedCourseId = courseId
                         selectedScheduleId = scheduleId
                     },
@@ -207,6 +205,7 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
                 2 -> CalendarScreen(
                     pendingExamId = pendingExamId,
                     onPendingExamOpened = { pendingExamId = null },
+                    onOpenAdjustment = { change, existing -> adjustment = change to existing },
                     onOpenWeek = { weekNumber, dayOfWeek ->
                         NavigationState.targetWeek = weekNumber
                         NavigationState.targetDayOfWeek = dayOfWeek
@@ -278,6 +277,8 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
         ScheduleChangeDialog(
             initial = change,
             existing = existing,
+            courseName = adjustmentState.allSchedules.firstOrNull { it.id == change.scheduleId }
+                ?.let { adjustmentState.allCourseMap[it.courseId]?.name } ?: "课程",
             semesterDays = semesterDays,
             onSave = weekViewModel::saveOccurrenceChange,
             onUndo = { weekViewModel.removeOccurrenceChange(change.scheduleId, change.originalDay) },
@@ -303,9 +304,9 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
             periodCount = editPeriodCount,
             weekDays = editWeekDays,
             initialWeeks = editWeeks,
-            checkConflicts = { weeks, startPeriod, endPeriod ->
+            checkConflicts = { day, weeks, startPeriod, endPeriod ->
                 weekViewModel.checkConflict(
-                    dayOfWeek = targetSchedule.dayOfWeek, startPeriod = startPeriod,
+                    dayOfWeek = day, startPeriod = startPeriod,
                     endPeriod = endPeriod, weeks = weeks,
                     excludeScheduleIds = editGroupIds.ifEmpty { setOf(targetSchedule.id) }
                 ).map { it.courseName to it.period }
@@ -317,11 +318,9 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
                     name = name, teacher = teacher, room = room, dayOfWeek = dayOfWeek, weeks = weeks,
                     startPeriod = startPeriod, endPeriod = endPeriod
                 )
-                editTarget = null
             },
             onDelete = {
                 weekViewModel.deleteSchedule(targetSchedule.id)
-                editTarget = null
             }
         )
     }
@@ -350,31 +349,44 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
         )
     }
     if (showSettingsSemesterDialog) {
-        val settingsState = weekViewModel.uiState.collectAsStateWithLifecycle().value
-        key(settingsState.semester?.id, creatingSemester) {
-        SemesterSetupDialog(
-            semester = settingsState.semester,
-            creating = creatingSemester,
-            savedPresets = if (creatingSemester) emptyList() else settingsState.presets.filter { it.id != settingsState.semester?.id },
-            maxScheduledPeriod = if (creatingSemester) 0 else settingsState.maxScheduledPeriod,
-            hasWeekendCourses = !creatingSemester && settingsState.hasWeekendCourses,
-            onCreateSemester = if (creatingSemester) null else ({ creatingSemester = true }),
-            onDismiss = { showSettingsSemesterDialog = false },
-            onConfirm = { name, startDate, totalWeeks, periodCount, weekDays, periodTimesJson ->
-                if (creatingSemester) {
-                    weekViewModel.createSemester(name, startDate, totalWeeks, periodCount, weekDays, periodTimesJson)
-                } else {
-                    weekViewModel.saveSemester(name, startDate, totalWeeks, periodCount, weekDays, periodTimesJson)
-                }
-                showSettingsSemesterDialog = false
-            },
-            onLoadPreset = { preset ->
-                weekViewModel.selectSemester(preset)
-                showSettingsSemesterDialog = false
-            },
-            onDeletePreset = { weekViewModel.deletePreset(it) },
-            onImportClick = if (creatingSemester) null else ({ importRequest++ })
-        )
+        val settingsState = adjustmentState
+        val semester = settingsState.semester
+        key(semester?.id, creatingSemester) {
+            var showSemesterCourses by remember { mutableStateOf(false) }
+            SemesterSetupDialog(
+                semester = semester,
+                creating = creatingSemester,
+                savedPresets = if (creatingSemester) emptyList() else settingsState.presets.filter { it.id != semester?.id },
+                maxScheduledPeriod = if (creatingSemester) 0 else settingsState.maxScheduledPeriod,
+                hasWeekendCourses = !creatingSemester && settingsState.hasWeekendCourses,
+                onCreateSemester = if (creatingSemester) null else ({ creatingSemester = true }),
+                onDismiss = { showSettingsSemesterDialog = false },
+                onConfirm = { name, startDate, totalWeeks, periodCount, weekDays, periodTimesJson ->
+                    if (creatingSemester) {
+                        weekViewModel.createSemester(name, startDate, totalWeeks, periodCount, weekDays, periodTimesJson)
+                    } else {
+                        weekViewModel.saveSemester(name, startDate, totalWeeks, periodCount, weekDays, periodTimesJson)
+                    }
+                    showSettingsSemesterDialog = false
+                },
+                onLoadPreset = { preset ->
+                    weekViewModel.selectSemester(preset)
+                    showSettingsSemesterDialog = false
+                },
+                onDeletePreset = weekViewModel::deletePreset,
+                onImportClick = if (creatingSemester) null else ({ importRequest++ }),
+                onOpenCourses = if (!creatingSemester && semester != null) ({ showSemesterCourses = true }) else null
+            )
+            if (showSemesterCourses && semester != null) {
+                SemesterCoursesDialog(
+                    semester = semester,
+                    courses = settingsState.allCourseMap.values.toList(),
+                    schedules = settingsState.allSchedules,
+                    rooms = settingsState.roomMap,
+                    viewModel = weekViewModel,
+                    onDismiss = { showSemesterCourses = false }
+                )
+            }
         }
     }
 

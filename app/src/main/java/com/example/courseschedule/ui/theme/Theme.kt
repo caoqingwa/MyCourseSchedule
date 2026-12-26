@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
 private val LightColorScheme = lightColorScheme(
@@ -11,7 +12,21 @@ private val LightColorScheme = lightColorScheme(
     onPrimary = OnPrimary,
     primaryContainer = PrimaryContainer,
     onPrimaryContainer = OnPrimaryContainer,
+    secondary = Primary,
+    onSecondary = OnPrimary,
+    secondaryContainer = PrimaryContainer,
+    onSecondaryContainer = OnPrimaryContainer,
+    background = Surface,
+    onBackground = OnSurface,
     surface = Surface,
+    surfaceTint = OnSurface,
+    surfaceVariant = SurfaceContainerHighest,
+    surfaceBright = Surface,
+    surfaceDim = Color(0xFFDADADA),
+    outlineVariant = Color(0xFFC6C6C6),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerHigh = SurfaceContainerHigh,
+    surfaceContainerHighest = SurfaceContainerHighest,
     onSurface = OnSurface,
     onSurfaceVariant = OnSurfaceVariant,
     outline = Outline,
@@ -24,7 +39,21 @@ private val DarkColorScheme = darkColorScheme(
     onPrimary = DarkOnPrimary,
     primaryContainer = DarkPrimaryContainer,
     onPrimaryContainer = DarkOnPrimaryContainer,
+    secondary = DarkPrimary,
+    onSecondary = DarkOnPrimary,
+    secondaryContainer = DarkPrimaryContainer,
+    onSecondaryContainer = DarkOnPrimaryContainer,
+    background = DarkSurface,
+    onBackground = DarkOnSurface,
     surface = DarkSurface,
+    surfaceTint = DarkOnSurface,
+    surfaceVariant = DarkSurfaceContainerHighest,
+    surfaceBright = DarkSurfaceContainerHighest,
+    surfaceDim = DarkSurface,
+    outlineVariant = Color(0xFF484848),
+    surfaceContainerLowest = Color(0xFF0D0D0D),
+    surfaceContainerHigh = DarkSurfaceContainerHigh,
+    surfaceContainerHighest = DarkSurfaceContainerHighest,
     onSurface = DarkOnSurface,
     onSurfaceVariant = DarkOnSurfaceVariant,
     outline = DarkOutline,

@@ -5,7 +5,6 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.courseschedule.data.db.entity.Course
-import com.example.courseschedule.data.db.entity.Room
 import com.example.courseschedule.data.db.entity.Schedule
 import com.example.courseschedule.data.db.entity.ScheduleChange
 import com.example.courseschedule.data.db.ScheduleBackup
@@ -186,6 +185,16 @@ class WeekViewModel @Inject constructor(
     }
 
     suspend fun captureBackup(): ScheduleBackup = repository.captureBackup()
+    suspend fun registerCourse(semesterId: Long, name: String, teacher: String) =
+        repository.registerCourse(semesterId, name, teacher)
+
+    suspend fun updateCourseInfo(courseId: Long, name: String, teacher: String) =
+        repository.updateCourseInfo(courseId, name, teacher)
+
+    suspend fun scheduleCourseOnDate(
+        semesterId: Long, courseId: Long, date: LocalDate, start: Int, end: Int, room: String, allowConflict: Boolean
+    ) = repository.scheduleCourseOnDate(semesterId, courseId, date, start, end, room, allowConflict)
+
     suspend fun exportSemester(output: OutputStream) = repository.exportSemester(output)
     suspend fun hasRestoreSnapshot(): Boolean = repository.hasRestoreSnapshot()
 
@@ -241,63 +250,69 @@ class WeekViewModel @Inject constructor(
         }
     }
 
-    fun addCourse(
+    suspend fun addCourse(
         dayOfWeek: Int, name: String, teacher: String, room: String,
-        weeks: Set<Int>, startPeriod: Int, endPeriod: Int
-    ) {
-        viewModelScope.launch {
-            val semester = repository.getCurrentSemester().first() ?: return@launch
-            val validWeeks = weeks.filter { it in 1..semester.totalWeeks }.toSet()
-            if (validWeeks.isEmpty()) return@launch
-            val roomId = if (room.isNotBlank()) repository.insertRoom(Room(name = room)) else null
-            val course = Course(
-                semesterId = semester.id, name = name, teacher = teacher,
-                color = "0"
-            )
-            val schedules = groupWeeksForSchedules(validWeeks).map { span ->
-                Schedule(
-                    courseId = 0, dayOfWeek = dayOfWeek, startPeriod = startPeriod,
-                    endPeriod = endPeriod, startWeek = span.startWeek, endWeek = span.endWeek,
-                    weekType = span.weekType, roomId = roomId
-                )
-            }
-            repository.insertCourseWithSchedules(course, schedules)
+        weeks: Set<Int>, startPeriod: Int, endPeriod: Int, existingCourseId: Long? = null
+    ): Long {
+        val semester = requireNotNull(repository.getCurrentSemester().first()) { "请先设置学期" }
+        require(weeks.isNotEmpty() && weeks.all { it in 1..semester.totalWeeks }) { "请选择有效周次" }
+        require(dayOfWeek in 1..semester.weekDays && startPeriod in 1..endPeriod && endPeriod <= semester.periodCount) {
+            "请检查星期和节次"
         }
+        val course = Course(semesterId = semester.id, name = name, teacher = teacher, color = "0")
+        val schedules = groupWeeksForSchedules(weeks).map { span ->
+            Schedule(
+                courseId = 0, dayOfWeek = dayOfWeek, startPeriod = startPeriod,
+                endPeriod = endPeriod, startWeek = span.startWeek, endWeek = span.endWeek,
+                weekType = span.weekType
+            )
+        }
+        return repository.insertCourseWithSchedules(course, schedules, room, existingCourseId)
     }
 
-    fun updateCourseAndSchedule(
+    suspend fun updateCourseAndSchedule(
         courseId: Long, scheduleId: Long,
         name: String, teacher: String, room: String,
-        dayOfWeek: Int, weeks: Set<Int>, startPeriod: Int, endPeriod: Int
+        dayOfWeek: Int, weeks: Set<Int>, startPeriod: Int, endPeriod: Int,
+        updateCourseInfo: Boolean = true
     ) {
-        viewModelScope.launch {
-            val course = repository.getCourseById(courseId) ?: return@launch
-            val schedules = repository.getSchedulesByCourse(courseId)
-            val target = schedules.firstOrNull { it.id == scheduleId } ?: return@launch
-            val validWeeks = weeks.filter { it > 0 }.toSet()
-            if (validWeeks.isEmpty()) return@launch
-            val group = schedules.filter {
-                it.dayOfWeek == target.dayOfWeek && it.startPeriod == target.startPeriod &&
-                    it.endPeriod == target.endPeriod && it.roomId == target.roomId
-            }
-            val newSchedules = groupWeeksForSchedules(validWeeks).map { span ->
-                Schedule(
-                    courseId = courseId, dayOfWeek = dayOfWeek,
-                    startPeriod = startPeriod, endPeriod = endPeriod,
-                    startWeek = span.startWeek, endWeek = span.endWeek,
-                    weekType = span.weekType
-                )
-            }
-            repository.replaceSchedules(course.copy(name = name, teacher = teacher), group, newSchedules, room)
+        val course = requireNotNull(repository.getCourseById(courseId)) { "课程已不存在" }
+        val semester = requireNotNull(repository.getSemesterById(course.semesterId)) { "学期已不存在" }
+        val schedules = repository.getSchedulesByCourse(courseId)
+        val target = requireNotNull(schedules.firstOrNull { it.id == scheduleId }) { "时段已不存在" }
+        val group = schedules.filter {
+            it.dayOfWeek == target.dayOfWeek && it.startPeriod == target.startPeriod &&
+                it.endPeriod == target.endPeriod && it.roomId == target.roomId
+        }
+        val newSchedules = schedulesForSlot(semester, courseId, dayOfWeek, weeks, startPeriod, endPeriod)
+        repository.replaceSchedules(course.copy(name = name, teacher = teacher), group, newSchedules, room, updateCourseInfo)
+    }
+
+    suspend fun addSchedulesToCourse(courseId: Long, day: Int, weeks: Set<Int>, start: Int, end: Int, room: String) {
+        val course = requireNotNull(repository.getCourseById(courseId)) { "课程已不存在" }
+        val semester = requireNotNull(repository.getSemesterById(course.semesterId)) { "学期已不存在" }
+        repository.appendCourseSchedules(courseId, schedulesForSlot(semester, courseId, day, weeks, start, end), room)
+    }
+
+    private fun schedulesForSlot(
+        semester: Semester, courseId: Long, dayOfWeek: Int, weeks: Set<Int>, startPeriod: Int, endPeriod: Int
+    ): List<Schedule> {
+        require(weeks.isNotEmpty() && weeks.all { it in 1..semester.totalWeeks }) { "请选择有效周次" }
+        require(dayOfWeek in 1..7 && startPeriod in 1..endPeriod && endPeriod <= semester.periodCount) {
+            "请检查星期和节次"
+        }
+        return groupWeeksForSchedules(weeks).map { span ->
+            Schedule(
+                courseId = courseId, dayOfWeek = dayOfWeek,
+                startPeriod = startPeriod, endPeriod = endPeriod,
+                startWeek = span.startWeek, endWeek = span.endWeek,
+                weekType = span.weekType
+            )
         }
     }
 
-    /** 删除编辑弹窗对应的单个排课时段；仅剩该时段时课程一并删除 */
-    fun deleteSchedule(scheduleId: Long) {
-        viewModelScope.launch {
-            repository.deleteScheduleWithCourseIfOrphan(scheduleId)
-        }
-    }
+    suspend fun deleteSchedule(scheduleId: Long, keepCourse: Boolean = false) =
+        repository.deleteScheduleWithCourseIfOrphan(scheduleId, keepCourse)
 
     /** 清除所有课程/课表/考试/教室数据（保留学期设置） */
     fun clearAllCourseData() {
@@ -326,7 +341,8 @@ class WeekViewModel @Inject constructor(
                         weekType = s.weekType
                     ) to s.roomName
                 }
-            if (schedPairs.isEmpty()) null else Triple(course.name, course.teacher, schedPairs)
+            if (schedPairs.isEmpty() && course.schedules.isNotEmpty()) null
+            else Triple(course.name, course.teacher, schedPairs)
         }
         return repository.importCourses(semester.id, validCourses, updates)
     }
@@ -338,10 +354,26 @@ class WeekViewModel @Inject constructor(
         val updates: List<ImportUpdate>,
         val conflicts: List<ImportConflict>,
         val semesterId: Long,
-        val semesterName: String
+        val semesterName: String,
+        val catalogCourses: List<ImportedCourse> = emptyList()
     ) {
         val scheduleCount = courses.sumOf { it.schedules.size }
-        val conflictedSlots = conflicts.map { it.sourceRow to it.schedule }.toSet()
+        val coursesWithoutConflicts = if (conflicts.isEmpty()) courses else {
+            val conflictedSlots = conflicts.map { it.sourceRow to it.schedule }.toSet()
+            courses.mapNotNull { course ->
+                val schedules = course.schedules.filterNot { (course.sourceRow to it) in conflictedSlots }
+                if (schedules.isEmpty()) null else course.copy(schedules = schedules)
+            }
+        }
+        val scheduleCountWithoutConflicts = coursesWithoutConflicts.sumOf { it.schedules.size }
+        val registrations = registrationsOutside(courses)
+        val registrationsWithoutConflicts = registrationsOutside(coursesWithoutConflicts)
+
+        private fun registrationsOutside(scheduled: List<ImportedCourse>): List<ImportedCourse> {
+            if (catalogCourses.isEmpty()) return emptyList()
+            val scheduledNames = scheduled.mapTo(hashSetOf()) { it.name }
+            return catalogCourses.filterNot { it.name in scheduledNames }
+        }
     }
 
     suspend fun previewImport(parsed: ParsedCourseImport): ImportPreview {
@@ -359,11 +391,13 @@ class WeekViewModel @Inject constructor(
         val issues = parsed.issues.toMutableList()
         val pendingRooms = mutableListOf<ImportUpdate.Room>()
         val pendingTeachers = mutableMapOf<Course, MutableList<Pair<Int, String>>>()
+        val catalog = linkedMapOf<String, ImportedCourse>()
         val seen = mutableMapOf<Pair<String, ImportedSchedule>, String>()
         var duplicates = 0
         val courses = parsed.courses.mapNotNull { course ->
             val matches = byName[course.name].orEmpty()
             val currentCourse = matches.singleOrNull()
+            if (course.schedules.isEmpty() && matches.isEmpty()) catalog.putIfAbsent(course.name, course)
             val teacherDiffers = currentCourse != null && course.teacher.isNotBlank() &&
                 currentCourse.teacher != course.teacher
             var validSlot = false
@@ -399,7 +433,7 @@ class WeekViewModel @Inject constructor(
                 } else duplicates++
                 false
             }
-            if (validSlot && course.teacher.isNotBlank() && currentCourse != null) {
+            if ((validSlot || course.schedules.isEmpty()) && course.teacher.isNotBlank() && currentCourse != null) {
                 pendingTeachers.getOrPut(currentCourse) { mutableListOf() }
                     .add(course.sourceRow to course.teacher)
             }
@@ -425,7 +459,7 @@ class WeekViewModel @Inject constructor(
         return ImportPreview(
             courses, issues.sortedBy { it.row }, duplicates, updates,
             checkImportConflicts(courses, existing, currentCourses.mapValues { it.value.name }),
-            semester.id, semester.name
+            semester.id, semester.name, catalog.values.toList()
         )
     }
 
