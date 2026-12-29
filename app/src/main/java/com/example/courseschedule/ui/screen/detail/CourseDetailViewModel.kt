@@ -24,8 +24,6 @@ class CourseDetailViewModel @Inject constructor(
         val schedules: List<Schedule> = emptyList(),
         /** 各时段教室名：scheduleId -> roomName（编辑/展示按时段对应） */
         val scheduleRooms: Map<Long, String> = emptyMap(),
-        /** 课程教室聚合文案：所有时段教室去重拼接（多教室显示如"A101、B202"） */
-        val roomSummary: String = "",
         val semester: Semester? = null
     )
 
@@ -41,9 +39,8 @@ class CourseDetailViewModel @Inject constructor(
             val scheduleRooms = schedules.mapNotNull { s ->
                 s.roomId?.let { rid -> roomNames[rid]?.let { s.id to it } }
             }.toMap()
-            val roomSummary = scheduleRooms.values.filter { it.isNotBlank() }.distinct().joinToString("\u3001")
             val semester = repository.getSemesterById(course.semesterId)
-            emit(DetailUiState(course, schedules, scheduleRooms, roomSummary, semester))
+            emit(DetailUiState(course, schedules, scheduleRooms, semester))
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DetailUiState())
 

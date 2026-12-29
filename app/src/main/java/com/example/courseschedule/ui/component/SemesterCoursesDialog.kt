@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SemesterCoursesDialog(
+    snackbarHost: @Composable () -> Unit,
     semester: Semester,
     courses: List<Course>,
     schedules: List<Schedule>,
@@ -48,6 +49,7 @@ internal fun SemesterCoursesDialog(
 
     Dialog(onDismissRequest = goBack, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Scaffold(
+            snackbarHost = snackbarHost,
             modifier = Modifier.fillMaxSize(),
             topBar = {
                 TopAppBar(
@@ -125,15 +127,16 @@ internal fun SemesterCoursesDialog(
 
     if (showRegistration) {
         SemesterCourseInfoDialog(
-            onSave = { name, teacher -> viewModel.registerCourse(semester.id, name, teacher) },
+            onSave = { name, teacher, short -> viewModel.registerCourse(semester.id, name, teacher, short) },
             onDismiss = { showRegistration = false }
         )
     }
 }
 
 @Composable
-internal fun SemesterCourseInfoDialog(course: Course? = null, onSave: suspend (String, String) -> Unit, onDismiss: () -> Unit) {
+internal fun SemesterCourseInfoDialog(course: Course? = null, onSave: suspend (String, String, String) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(course?.name.orEmpty()) }
+    var shortName by remember { mutableStateOf(course?.shortName.orEmpty()) }
     var teacher by remember { mutableStateOf(course?.teacher.orEmpty()) }
     var saving by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -144,8 +147,9 @@ internal fun SemesterCourseInfoDialog(course: Course? = null, onSave: suspend (S
         title = { Text(if (course == null) "添加课程" else "编辑课程信息") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (course == null) Text("先登记课程信息，可稍后加课。")
                 OutlinedTextField(name, { name = it }, enabled = !saving, singleLine = true, label = { Text("课程名称") })
+                OutlinedTextField(shortName, { shortName = it }, enabled = !saving, singleLine = true,
+                    label = { Text("周课表简称（选填）") })
                 OutlinedTextField(teacher, { teacher = it }, enabled = !saving, singleLine = true, label = { Text("教师（选填）") })
                 message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -157,7 +161,7 @@ internal fun SemesterCourseInfoDialog(course: Course? = null, onSave: suspend (S
                     message = null
                     scope.launch {
                         try {
-                            onSave(name, teacher)
+                            onSave(name, teacher, shortName)
                             onDismiss()
                         } catch (e: CancellationException) {
                             throw e
@@ -181,6 +185,7 @@ internal fun AddSemesterCourseSlotDialog(
     courseName: String,
     semester: Semester,
     initialRoom: String,
+    initialDate: LocalDate = LocalDate.now(),
     onSave: suspend (LocalDate, Int, Int, String, Boolean) -> List<String>,
     onDismiss: () -> Unit
 ) {
@@ -189,7 +194,7 @@ internal fun AddSemesterCourseSlotDialog(
         val monday = start.minusDays((start.dayOfWeek.value - 1).toLong())
         monday..monday.plusWeeks(semester.totalWeeks.toLong()).minusDays(1)
     }
-    var date by remember { mutableStateOf(LocalDate.now().coerceIn(dates.start, dates.endInclusive)) }
+    var date by remember { mutableStateOf(initialDate.coerceIn(dates.start, dates.endInclusive)) }
     var startPeriod by remember { mutableStateOf("1") }
     var endPeriod by remember { mutableStateOf("1") }
     var room by remember { mutableStateOf(initialRoom) }

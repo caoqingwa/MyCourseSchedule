@@ -15,11 +15,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
@@ -27,10 +29,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -40,6 +44,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.courseschedule.data.db.entity.Exam
 import com.example.courseschedule.data.db.entity.ScheduleChange
 import com.example.courseschedule.ui.component.AddExamDialog
+import com.example.courseschedule.ui.component.AddSemesterCourseSlotDialog
 import com.example.courseschedule.ui.component.CalendarPicker
 import com.example.courseschedule.util.NotificationHelper
 import com.example.courseschedule.util.scheduleOccurrences
@@ -58,6 +63,7 @@ import kotlinx.coroutines.launch
 fun CalendarScreen(
     onOpenWeek: (weekNumber: Int, dayOfWeek: Int) -> Unit,
     onOpenAdjustment: (change: ScheduleChange, existing: Boolean) -> Unit,
+    onDeleteExam: (Exam) -> Unit,
     onOpenSettings: () -> Unit = {},
     pendingExamId: Long? = null,
     onPendingExamOpened: () -> Unit = {},
@@ -170,6 +176,57 @@ fun CalendarScreen(
     }
     val schedulesById = remember(state.schedules) { state.schedules.associateBy { it.id } }
 
+    var showDayMenu by remember(semester?.id, displayYear, displayMonth) { mutableStateOf(false) }
+    var pickingCourse by remember(semester?.id) { mutableStateOf(false) }
+    var extraCourseId by remember(semester?.id) { mutableStateOf<Long?>(null) }
+    val summaryWeek = if (firstDay != null && lastDay != null && summaryDate in firstDay..lastDay) {
+        ChronoUnit.WEEKS.between(firstDay, summaryDate).toInt() + 1
+    } else null
+    val canAdjust = summaryCourses.isNotEmpty() || summaryChanges.isNotEmpty()
+    if (pickingCourse) {
+        AlertDialog(
+            onDismissRequest = { pickingCourse = false },
+            title = { Text("选择课程") },
+            text = {
+                if (state.courses.isEmpty()) Text("请先在学期课程总览添加课程。")
+                else LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(state.courses, key = { it.id }) { course ->
+                        ListItem(
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            headlineContent = { Text(course.name) },
+                            supportingContent = course.teacher.takeIf { it.isNotBlank() }?.let { { Text(it) } },
+                            modifier = Modifier.clip(MaterialTheme.shapes.medium).clickable {
+                                extraCourseId = course.id
+                                pickingCourse = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickingCourse = false }) { Text("取消") } }
+        )
+    }
+    val extraCourse = courseMap[extraCourseId]
+    if (semester != null && extraCourse != null) {
+        AddSemesterCourseSlotDialog(
+            courseName = extraCourse.name,
+            semester = semester,
+            initialRoom = state.schedules.firstOrNull { it.courseId == extraCourse.id }?.roomId
+                ?.let { state.rooms[it] }.orEmpty(),
+            initialDate = summaryDate,
+            onSave = { date, start, end, room, allowConflict ->
+                val conflicts = viewModel.addClass(extraCourse, date, start, end, room, allowConflict)
+                if (conflicts.isEmpty()) {
+                    selectedDateMillis = date.atStartOfDay(zone).toInstant().toEpochMilli()
+                    displayMonth = date.monthValue - 1
+                    displayYear = date.year
+                }
+                conflicts
+            },
+            onDismiss = { extraCourseId = null }
+        )
+    }
+
     if (showAdjustmentPicker) {
         val existing = (summaryChanges + summaryCourses.mapNotNull { it.change })
             .associateBy { it.scheduleId to it.originalDay }
@@ -202,13 +259,14 @@ fun CalendarScreen(
                                 else -> "已改期 · ${LocalDate.ofEpochDay(change.targetDay)}"
                             }
                             ListItem(
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                 headlineContent = { Text(courseMap[schedule.courseId]?.name ?: "课程") },
                                 supportingContent = {
                                     val date = LocalDate.ofEpochDay(change.originalDay)
                                     Text("原课 $date · 第 ${schedule.startPeriod}–${schedule.endPeriod} 节" +
                                         (status?.let { "\n$it" } ?: ""))
                                 },
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.clip(MaterialTheme.shapes.medium).clickable {
                                     showAdjustmentPicker = false
                                     onOpenAdjustment(change, saved)
                                 }
@@ -285,7 +343,7 @@ fun CalendarScreen(
                 showEditExamDialog = false
             },
             onDelete = {
-                viewModel.deleteExam(examToEdit!!)
+                onDeleteExam(examToEdit!!)
                 showEditExamDialog = false
             }
         )
@@ -310,7 +368,7 @@ fun CalendarScreen(
                 text = { Text("\u786e\u5b9a\u5220\u9664\u300c${exam.notes ?: courseName ?: "\u8003\u8bd5"}\u300d\uff1f") },
                 confirmButton = {
                     TextButton(onClick = {
-                        viewModel.deleteExam(exam)
+                        onDeleteExam(exam)
                         showDeleteConfirm = false
                         showExamDetailSheet = false
                     }) { Text("\u5220\u9664", color = MaterialTheme.colorScheme.error) }
@@ -440,8 +498,22 @@ fun CalendarScreen(
                             },
                             onDayLongPress = { dayMillis ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                examDialogDateMillis = dayMillis
-                                showAddExamDialog = true
+                                selectedDateMillis = dayMillis
+                                showDayMenu = true
+                            },
+                            selectedDayMenu = {
+                                DayActionsMenu(
+                                    expanded = showDayMenu,
+                                    canAddClass = summaryWeek != null,
+                                    canAdjust = canAdjust,
+                                    onDismiss = { showDayMenu = false },
+                                    onAddExam = {
+                                        examDialogDateMillis = summaryDate.atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
+                                        showAddExamDialog = true
+                                    },
+                                    onAddClass = { pickingCourse = true },
+                                    onAdjust = { showAdjustmentPicker = true }
+                                )
                             }
                         )
                     }
@@ -452,27 +524,21 @@ fun CalendarScreen(
                         Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                "${summaryDate.monthValue}月${summaryDate.dayOfMonth}日安排",
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            if (firstDay != null && lastDay != null && summaryDate in firstDay..lastDay) {
-                                TextButton(onClick = {
-                                    val week = ChronoUnit.WEEKS.between(firstDay, summaryDate).toInt() + 1
-                                    onOpenWeek(week, summaryDate.dayOfWeek.value)
-                                }) {
-                                    Text("查看周课表")
-                                }
+                        DaySummaryHeader(
+                            date = summaryDate,
+                            week = summaryWeek,
+                            canAdjust = canAdjust,
+                            onViewWeek = onOpenWeek,
+                            onClassAction = {
+                                if (canAdjust) showAdjustmentPicker = true else pickingCourse = true
                             }
-                        }
-                        FilledTonalButton(onClick = { showAdjustmentPicker = true }) { Text("调课 / 补课") }
+                        )
                         if (summaryCourses.isEmpty() && summaryExams.isEmpty() && summaryChanges.isEmpty()) {
-                            Text("当天没有安排", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "当天没有安排",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         for (occurrence in summaryCourses) {
                             val schedule = occurrence.schedule
@@ -639,6 +705,93 @@ fun CalendarScreen(
             containerColor = MaterialTheme.colorScheme.primaryContainer
         ) {
             Icon(Icons.Default.Add, contentDescription = "\u6dfb\u52a0\u8003\u8bd5")
+        }
+    }
+}
+
+@Composable
+private fun DayActionsMenu(
+    expanded: Boolean,
+    canAddClass: Boolean,
+    canAdjust: Boolean,
+    onDismiss: () -> Unit,
+    onAddExam: () -> Unit,
+    onAddClass: () -> Unit,
+    onAdjust: () -> Unit
+) {
+    fun choose(action: () -> Unit) {
+        onDismiss()
+        action()
+    }
+
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        offset = DpOffset(0.dp, 4.dp),
+        modifier = Modifier.widthIn(min = 156.dp),
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        DropdownMenuItem(
+            text = { Text("添加考试") },
+            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Assignment, null, Modifier.size(20.dp)) },
+            onClick = { choose(onAddExam) }
+        )
+        if (canAddClass) {
+            DropdownMenuItem(
+                text = { Text("临时加课") },
+                leadingIcon = { Icon(Icons.Default.Add, null, Modifier.size(20.dp)) },
+                onClick = { choose(onAddClass) }
+            )
+            if (canAdjust) {
+                DropdownMenuItem(
+                    text = { Text("调课 / 补课") },
+                    leadingIcon = { Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(20.dp)) },
+                    onClick = { choose(onAdjust) }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DaySummaryHeader(
+    date: LocalDate,
+    week: Int?,
+    canAdjust: Boolean,
+    onViewWeek: (Int, Int) -> Unit,
+    onClassAction: () -> Unit
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            "${date.monthValue}月${date.dayOfMonth}日安排",
+            modifier = Modifier.align(Alignment.CenterVertically).padding(vertical = 4.dp),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        if (week != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = { onViewWeek(week, date.dayOfWeek.value) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+                ) {
+                    Text("周课表")
+                }
+                VerticalDivider(Modifier.height(14.dp))
+                TextButton(onClick = onClassAction) {
+                    Icon(
+                        if (canAdjust) Icons.Outlined.SwapHoriz else Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (canAdjust) "调课 / 补课" else "加课")
+                }
+            }
         }
     }
 }

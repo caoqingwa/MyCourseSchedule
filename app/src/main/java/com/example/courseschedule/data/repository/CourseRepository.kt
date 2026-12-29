@@ -2,7 +2,6 @@ package com.example.courseschedule.data.repository
 
 import android.content.Context
 import android.util.AtomicFile
-import androidx.room.Transaction
 import androidx.room.withTransaction
 import com.example.courseschedule.data.db.AppDatabase
 import com.example.courseschedule.data.db.ScheduleBackup
@@ -108,7 +107,13 @@ class CourseRepository @Inject constructor(
     suspend fun getSemesterById(id: Long): Semester? = semesterDao.getById(id)
     suspend fun insertSemester(semester: Semester): Long = semesterDao.insert(semester)
     suspend fun updateSemester(semester: Semester) = semesterDao.update(semester)
-    suspend fun deleteSemester(semester: Semester) = semesterDao.delete(semester)
+    suspend fun deleteSemester(semester: Semester) = database.withTransaction {
+        check(semesterDao.getById(semester.id) == semester)
+        val removed = captureCourses(listOf(semester), deleteSemester = true)
+        semesterDao.delete(semester)
+        roomDao.deleteUnused()
+        removed
+    }
 
     suspend fun saveSemesterCurrent(
         name: String, startDateMillis: Long, totalWeeks: Int,
@@ -146,7 +151,7 @@ class CourseRepository @Inject constructor(
     suspend fun getCourseById(id: Long): Course? = courseDao.getById(id)
     suspend fun insertCourse(course: Course): Long = courseDao.insert(course)
 
-    suspend fun registerCourse(semesterId: Long, name: String, teacher: String) = database.withTransaction {
+    suspend fun registerCourse(semesterId: Long, name: String, teacher: String, shortName: String = "") = database.withTransaction {
         val courseName = name.trim()
         val teacherName = teacher.trim()
         require(courseName.isNotEmpty()) { "请输入课程名称" }
@@ -154,12 +159,13 @@ class CourseRepository @Inject constructor(
         require(courseDao.getBySemester(semesterId).first().none { it.name == courseName && it.teacher == teacherName }) {
             "本学期已有这门课程"
         }
-        courseDao.insert(Course(semesterId = semesterId, name = courseName, teacher = teacherName, color = "0"))
+        courseDao.insert(Course(semesterId = semesterId, name = courseName, teacher = teacherName, color = "0",
+            shortName = shortName.trim().ifEmpty { null }))
         Unit
     }
     suspend fun updateCourse(course: Course) = courseDao.update(course)
 
-    suspend fun updateCourseInfo(courseId: Long, name: String, teacher: String) = database.withTransaction {
+    suspend fun updateCourseInfo(courseId: Long, name: String, teacher: String, shortName: String = "") = database.withTransaction {
         val course = requireNotNull(courseDao.getById(courseId)) { "课程已不存在" }
         val courseName = name.trim()
         val teacherName = teacher.trim()
@@ -167,7 +173,7 @@ class CourseRepository @Inject constructor(
         require(courseDao.getBySemester(course.semesterId).first().none {
             it.id != courseId && it.name == courseName && it.teacher == teacherName
         }) { "本学期已有这门课程" }
-        courseDao.update(course.copy(name = courseName, teacher = teacherName))
+        courseDao.update(course.copy(name = courseName, teacher = teacherName, shortName = shortName.trim().ifEmpty { null }))
     }
     suspend fun deleteCourse(course: Course) = courseDao.delete(course)
 
@@ -192,22 +198,88 @@ class CourseRepository @Inject constructor(
     fun getExamDao(): ExamDao = examDao
     suspend fun insertExam(exam: Exam): Long = examDao.insert(exam)
     suspend fun updateExam(exam: Exam) = examDao.update(exam)
-    suspend fun deleteExam(exam: Exam) = examDao.delete(exam)
+    suspend fun deleteExam(exam: Exam) = database.withTransaction {
+        check(examDao.getById(exam.id) == exam)
+        val owner = checkNotNull(courseDao.getById(exam.courseId))
+        examDao.delete(exam)
+        DeletedItems(exams = listOf(exam), owner = owner)
+    }
     suspend fun deleteExpiredExams(beforeMillis: Long) = examDao.deleteExpired(beforeMillis)
 
-    /** 删除单个排课时段；若该课程已无其他时段则连同课程一并删除，并回收空教室 */
+    data class DeletedItems internal constructor(
+        val semester: Semester? = null,
+        val courses: List<Course> = emptyList(),
+        val schedules: List<Schedule> = emptyList(),
+        val rooms: List<Room> = emptyList(),
+        val exams: List<Exam> = emptyList(),
+        val changes: List<ScheduleChange> = emptyList(),
+        // 只删除考试或部分时段时，撤销必须仍指向原课程。
+        val owner: Course? = null
+    )
+
     suspend fun deleteScheduleWithCourseIfOrphan(scheduleId: Long, keepCourse: Boolean = false) = database.withTransaction {
-        val schedule = scheduleDao.getById(scheduleId) ?: return@withTransaction
-        val group = scheduleDao.getByCourse(schedule.courseId).filter {
+        val schedule = requireNotNull(scheduleDao.getById(scheduleId)) { "时段已不存在" }
+        val course = checkNotNull(courseDao.getById(schedule.courseId))
+        val all = scheduleDao.getByCourse(course.id)
+        val group = all.filter {
             it.dayOfWeek == schedule.dayOfWeek && it.startPeriod == schedule.startPeriod &&
                 it.endPeriod == schedule.endPeriod && it.roomId == schedule.roomId
         }
+        val deleteCourse = !keepCourse && group.size == all.size
+        val removed = DeletedItems(
+            courses = if (deleteCourse) listOf(course) else emptyList(),
+            owner = if (deleteCourse) null else course,
+            schedules = group,
+            rooms = listOfNotNull(schedule.roomId?.let { roomDao.getById(it) }),
+            exams = if (deleteCourse) examDao.getByCourse(course.id) else emptyList(),
+            changes = database.scheduleChangeDao().getBySchedules(group.map { it.id })
+        )
         group.forEach { scheduleDao.delete(it) }
-        if (!keepCourse && scheduleDao.getByCourse(schedule.courseId).isEmpty()) {
-            courseDao.getById(schedule.courseId)?.let { courseDao.delete(it) }
-        }
+        if (deleteCourse) courseDao.delete(course)
         roomDao.deleteUnused()
-        Unit
+        removed
+    }
+
+    private suspend fun captureCourses(semesters: List<Semester>, deleteSemester: Boolean): DeletedItems {
+        val schedules = semesters.flatMap { scheduleDao.getBySemester(it.id).first() }
+        val roomIds = schedules.mapNotNull { it.roomId }.toSet()
+        return DeletedItems(
+            semester = if (deleteSemester) semesters.single() else null,
+            courses = semesters.flatMap { courseDao.getBySemester(it.id).first() },
+            schedules = schedules,
+            rooms = roomDao.getAllOnce().filter { !deleteSemester || it.id in roomIds },
+            exams = semesters.flatMap { examDao.getBySemester(it.id).first() },
+            changes = semesters.flatMap { getScheduleChanges(it.id).first() }
+        )
+    }
+
+    suspend fun undoDeletion(removed: DeletedItems) = database.withTransaction {
+        removed.owner?.let { check(courseDao.getById(it.id) == it) }
+        removed.semester?.let { semesterDao.insert(it) }
+        for ((semesterId, courses) in removed.courses.groupBy { it.semesterId }) {
+            val existing = courseDao.getBySemester(semesterId).first().map { it.name to it.teacher }.toSet()
+            for (course in courses) {
+                check((course.name to course.teacher) !in existing)
+                courseDao.insert(course)
+            }
+        }
+        val rooms = removed.rooms.associate { room ->
+            val id = roomDao.getByName(room.name)?.id ?: roomDao.insert(room)
+            check(id > 0)
+            room.id to id
+        }
+        // 仅校验保留下来的课程，避免批量恢复时把原有的重叠排课当成新冲突。
+        if (removed.owner != null) {
+            for (slot in removed.schedules) {
+                check(scheduleDao.findDuplicate(slot.courseId, slot.dayOfWeek, slot.startPeriod, slot.endPeriod,
+                    slot.startWeek, slot.endWeek, slot.weekType) == null)
+            }
+        }
+        for (slot in removed.schedules) {
+            scheduleDao.insert(slot.copy(roomId = slot.roomId?.let(rooms::getValue)))
+        }
+        removed.exams.forEach { examDao.insert(it) }
+        removed.changes.forEach { database.scheduleChangeDao().save(it) }
     }
 
     /** 回收不再被任何时段引用的教室（编辑清空教室后调用） */
@@ -315,12 +387,13 @@ class CourseRepository @Inject constructor(
     }
 
     /** 清除所有课程相关数据（课程/课表/考试/教室），保留学期设置 */
-    @Transaction
-    suspend fun clearAllCourseData() {
+    suspend fun clearAllCourseData() = database.withTransaction {
+        val removed = captureCourses(semesterDao.getAll().first(), deleteSemester = false)
         scheduleDao.deleteAll()
         examDao.deleteAll()
         courseDao.deleteAll()
         roomDao.deleteAll()
+        removed
     }
 
     /** 批量导入（幂等）：学期内同名课程复用，已存在的同课程同时段跳过；每时段独立解析并复用同名教室 */

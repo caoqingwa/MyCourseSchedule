@@ -37,6 +37,76 @@ import java.time.ZoneId
 @RunWith(AndroidJUnit4::class)
 class CourseTransferTest {
     @Test
+    fun shortNameSurvivesBackupAndLegacyRowsDefaultToFullName() = runBlocking {
+        withRepository { repository, _ ->
+            val repo = repository()
+            val term = repo.insertSemester(Semester(name = "春季", startDate = 0, totalWeeks = 18))
+            repo.registerCourse(term, "计算机组成原理", "李老师", " 计组 ")
+            val course = repo.getCoursesBySemester(term).first().single()
+            assertEquals("计组", course.shortName)
+            val backup = repo.captureBackup().encode()
+            val old = JSONObject(backup.toString(Charsets.UTF_8))
+            assertEquals(1, old.getInt("format"))
+            assertEquals(6, old.getJSONObject("tables").getJSONArray("courses").getJSONArray(0).length())
+            old.getJSONObject("tables").remove("courseShortNames")
+            repo.restoreBackup(ScheduleBackup.read(old.toString().byteInputStream()))
+            assertEquals(course.copy(shortName = null), repo.getCourseById(course.id))
+            repo.restoreBackup(ScheduleBackup.read(backup.inputStream()))
+            assertEquals(course, repo.getCourseById(course.id))
+        }
+    }
+
+    @Test
+    fun undoRestoresDependentRecordsAndKeepsOtherChanges() = runBlocking {
+        withRepository { repository, _ ->
+            val repo = repository()
+            val term = repo.insertSemester(Semester(name = "秋季", startDate = 0, totalWeeks = 18))
+            val course = Course(semesterId = term, name = "高等数学", teacher = "", color = "0", shortName = "高数")
+            val slot = Schedule(courseId = 0, dayOfWeek = 1, startPeriod = 1, endPeriod = 2, startWeek = 1, endWeek = 3)
+            val id = repo.insertCourseWithSchedules(course, listOf(slot, slot.copy(startWeek = 6, endWeek = 8)), "A101")
+            val original = repo.getSchedulesByCourse(id).sortedBy { it.id }
+            val change = ScheduleChange(original.first().id, 4, 5, 3, 4, "B202")
+            repo.saveScheduleChange(change)
+            val examId = repo.insertExam(Exam(courseId = id, examDate = 1_800_000_000_000L))
+
+            val removed = repo.deleteScheduleWithCourseIfOrphan(original.first().id)
+            assertEquals(null, repo.getCourseById(id))
+            assertEquals(null, repo.getExamDao().getById(examId))
+            repo.registerCourse(term, "体育", "")
+            repo.undoDeletion(removed)
+            assertEquals(2, repo.getCoursesBySemester(term).first().size)
+            assertEquals(course.copy(id = id), repo.getCourseById(id))
+            assertEquals(original, repo.getSchedulesByCourse(id).sortedBy { it.id })
+            assertEquals(change, repo.getScheduleChanges(term).first().single())
+            val exam = checkNotNull(repo.getExamDao().getById(examId))
+            repo.undoDeletion(repo.deleteExam(exam))
+            assertEquals(exam, repo.getExamDao().getById(examId))
+
+            repo.undoDeletion(repo.deleteSemester(checkNotNull(repo.getSemesterById(term))))
+            assertEquals(change, repo.getScheduleChanges(term).first().single())
+            repo.undoDeletion(repo.clearAllCourseData())
+            assertEquals(exam, repo.getExamDao().getById(examId))
+            assertEquals("A101", repo.getAllRoomsOnce().single().name)
+        }
+    }
+
+    @Test
+    fun undoRejectsRecreatedSlotWithoutChangingNewData() = runBlocking {
+        withRepository { repository, _ ->
+            val repo = repository()
+            val term = repo.insertSemester(Semester(name = "秋季", startDate = 0, totalWeeks = 18))
+            val course = Course(semesterId = term, name = "化学", teacher = "", color = "0")
+            val slot = Schedule(courseId = 0, dayOfWeek = 1, startPeriod = 1, endPeriod = 2, startWeek = 1, endWeek = 3)
+            val courseId = repo.insertCourseWithSchedules(course, listOf(slot), "A101")
+            val removed = repo.deleteScheduleWithCourseIfOrphan(repo.getSchedulesByCourse(courseId).single().id, true)
+            repo.appendCourseSchedules(courseId, listOf(slot.copy(courseId = courseId)), "B202")
+            assertTrue(runCatching { repo.undoDeletion(removed) }.isFailure)
+            assertEquals("B202", repo.getAllRoomsOnce().single().name)
+            assertEquals(1, repo.getSchedulesByCourse(courseId).size)
+        }
+    }
+
+    @Test
     fun editingAndRemovingLastSlotKeepsCourseAndExam() = runBlocking {
         withRepository { repository, context ->
             val repo = repository()

@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -54,7 +55,8 @@ fun CalendarPicker(
     onMonthChange: (Int, Int) -> Unit,
     onDayLongPress: ((Long) -> Unit)? = null,
     modifier: Modifier = Modifier,
-    markedDays: Set<Long> = emptySet()
+    markedDays: Set<Long> = emptySet(),
+    selectedDayMenu: @Composable () -> Unit = {}
 ) {
     val dows = listOf("\u4e00", "\u4e8c", "\u4e09", "\u56db", "\u4e94", "\u516d", "\u65e5")
     // 跟手位移：拖动实时平移月历（graphicsLayer 合成变换，无重绘）
@@ -92,6 +94,10 @@ fun CalendarPicker(
 
     // 把 dragOffset 动画到 target（甩出用 tween 快动，回弹用 spring）
     suspend fun animateDragTo(target: Float, springBack: Boolean = false) {
+        if (scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
+            dragOffset = target
+            return
+        }
         androidx.compose.animation.core.animate(
             initialValue = dragOffset,
             targetValue = target,
@@ -195,6 +201,7 @@ fun CalendarPicker(
                     selectedDate = selectedDate,
                     onDayClick = onDayClick,
                     onDayLongPress = onDayLongPress,
+                    selectedDayMenu = selectedDayMenu,
                     markedDays = markedDays
                 )
             }
@@ -239,6 +246,7 @@ private fun MonthGrid(
     selectedDate: LocalDate,
     onDayClick: (Long) -> Unit,
     onDayLongPress: ((Long) -> Unit)?,
+    selectedDayMenu: @Composable () -> Unit,
     markedDays: Set<Long>
 ) {
     val cal = remember(year, month) {
@@ -270,7 +278,7 @@ private fun MonthGrid(
         result
     }
 
-    val cellHeight = 32.dp
+    val cellHeight = maxOf(32.dp, with(LocalDensity.current) { 18.sp.toDp() } + 14.dp)
     Column {
         var dayIdx = 0
         for (row in 0..5) {
@@ -310,6 +318,7 @@ private fun MonthGrid(
                             modifier = if (onDayLongPress != null) {
                                 cellModifier.combinedClickable(
                                     onClick = { onDayClick(dayMillis) },
+                                    onLongClickLabel = "日期快捷操作",
                                     onLongClick = { onDayLongPress(dayMillis) }
                                 )
                             } else {
@@ -347,6 +356,7 @@ private fun MonthGrid(
                                         .size(4.dp).background(dotColor, CircleShape)
                                 )
                             }
+                            if (isSelected) selectedDayMenu()
                         }
                         dayIdx++
                     }

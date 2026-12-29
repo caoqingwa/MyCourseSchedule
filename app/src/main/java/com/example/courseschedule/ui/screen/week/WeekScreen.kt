@@ -2,6 +2,11 @@ package com.example.courseschedule.ui.screen.week
 
 import android.annotation.SuppressLint
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,7 +61,7 @@ import kotlin.math.abs
 @Composable
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
 fun WeekScreen(
-    onCourseClick: (courseId: Long, scheduleId: Long) -> Unit,
+    onCourseClick: (courseId: Long, scheduleId: Long, room: String?) -> Unit,
     onOpenSettings: () -> Unit = {},
     autoAddCourse: Boolean = false,
     onAutoAddConsumed: () -> Unit = {},
@@ -122,6 +127,7 @@ fun WeekScreen(
     ) { state.totalWeeks.coerceAtLeast(1) }
     // 首次真实学期数据就位前不做跳页动画，避免首屏横跳
     var pagerReady by remember { mutableStateOf(false) }
+    val animateWeek = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor != 0f
 
     // selectedWeek（VM）是唯一事实源：日历跳转/"本周"/周导航按钮经 selectWeek 驱动 Pager 滚动
     var suppressPagerSync by remember { mutableStateOf(false) }
@@ -131,7 +137,7 @@ fun WeekScreen(
         if (pagerState.currentPage != target) {
             suppressPagerSync = true
             try {
-                if (pagerReady && kotlin.math.abs(pagerState.currentPage - target) == 1) {
+                if (animateWeek && pagerReady && kotlin.math.abs(pagerState.currentPage - target) == 1) {
                     pagerState.animateScrollToPage(target)
                 } else {
                     pagerState.scrollToPage(target)
@@ -177,6 +183,7 @@ fun WeekScreen(
                     currentWeek = state.currentWeek,
                     totalWeeks = state.totalWeeks,
                     monday = firstMonday?.plusWeeks(page.toLong()),
+                    onChooseWeek = ::switchToWeek,
                     onPrevWeek = { switchToWeek(page) },
                     onNextWeek = { switchToWeek(page + 2) },
                     onBackToCurrent = { switchToWeek(state.currentWeek) }
@@ -265,11 +272,11 @@ fun WeekScreen(
                                             else schedule.roomId?.let { state.roomMap[it] }
                                         val time = DateUtils.getPeriodTimeRange(schedule.startPeriod, schedule.endPeriod, periodTimes)
                                         Card(
-                                            onClick = { onCourseClick(course.id, schedule.id) },
+                                            onClick = { onCourseClick(course.id, schedule.id, room) },
                                             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                                         ) {
                                             Column(Modifier.padding(12.dp)) {
-                                                Text(course.name, style = MaterialTheme.typography.titleMedium)
+                                                Text(course.shortName ?: course.name, style = MaterialTheme.typography.titleMedium)
                                                 Text("第 ${schedule.startPeriod}–${schedule.endPeriod} 节 · $time")
                                                 room?.takeIf { it.isNotBlank() }?.let { Text(it) }
                                                 if (occurrence.change != null) Text("调课")
@@ -280,7 +287,7 @@ fun WeekScreen(
                             }
                             items(stopped, key = { "stopped:${it.scheduleId}:${it.originalDay}" }) { entry ->
                                 val schedule = state.allSchedules.firstOrNull { it.id == entry.scheduleId }
-                                val name = schedule?.let { state.allCourseMap[it.courseId]?.name } ?: "课程"
+                                val name = schedule?.let { state.allCourseMap[it.courseId]?.run { shortName ?: name } } ?: "课程"
                                 Text("${LocalDate.ofEpochDay(entry.originalDay)} · $name 停课", modifier = Modifier.padding(vertical = 8.dp))
                             }
                             if (occurrences.isEmpty() && stopped.isEmpty()) {
@@ -318,7 +325,7 @@ fun WeekScreen(
                         Column(
                             modifier = Modifier.fillMaxWidth().weight(1f)
                                 .graphicsLayer {
-                                    val distance = abs(
+                                    val distance = if (!animateWeek) 0f else abs(
                                         (pagerState.currentPage - pageIndex) + pagerState.currentPageOffsetFraction
                                     ).coerceAtMost(1f)
                                     val scale = 1f - 0.06f * distance
@@ -344,7 +351,7 @@ fun WeekScreen(
                                 showNowIndicator = week == state.currentWeek,
                                 weekStart = monday,
                                 modifier = Modifier.fillMaxWidth(),
-                                onCellClick = { course, schedule -> onCourseClick(course.id, schedule.id) },
+                                onCellClick = { course, schedule -> onCourseClick(course.id, schedule.id, rooms[schedule.roomId]) },
                                 onCellLongClick = { day, period -> openAddDialogFor(day, period) },
                                 onCourseLongClick = { course, schedule ->
                                     state.allSchedules.firstOrNull { it.id == schedule.id }?.let { original ->
@@ -355,7 +362,7 @@ fun WeekScreen(
                             if (stopped.isNotEmpty()) {
                                 Text("本周停课", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                                 val namesBySchedule = remember(state.allSchedules, state.allCourseMap) {
-                                    state.allSchedules.associate { it.id to state.allCourseMap[it.courseId]?.name }
+                                    state.allSchedules.associate { it.id to state.allCourseMap[it.courseId]?.run { shortName ?: name } }
                                 }
                                 for (entry in stopped) {
                                     val name = namesBySchedule[entry.scheduleId] ?: "课程"
@@ -468,10 +475,43 @@ private fun WeekNavigationBar(
     currentWeek: Int,
     totalWeeks: Int,
     monday: LocalDate?,
+    onChooseWeek: (Int) -> Unit,
     onPrevWeek: () -> Unit,
     onNextWeek: () -> Unit,
     onBackToCurrent: () -> Unit
 ) {
+    var choosing by remember { mutableStateOf(false) }
+    if (choosing && monday != null && totalWeeks > 0) {
+        val list = rememberLazyListState(initialFirstVisibleItemIndex = (week - 3).coerceIn(0, totalWeeks - 1))
+        AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text("选择周次") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp), state = list) {
+                    items(totalWeeks) { index ->
+                        val number = index + 1
+                        val from = monday.plusWeeks((number - week).toLong())
+                        val to = from.plusDays(6)
+                        Surface(
+                            selected = number == week,
+                            onClick = { choosing = false; onChooseWeek(number) },
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (number == week) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("第${number}周" + if (number == currentWeek) " · 本周" else "",
+                                    Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                Text("${from.monthValue}/${from.dayOfMonth} – ${to.monthValue}/${to.dayOfMonth}",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosing = false }) { Text("取消") } }
+        )
+    }
+    val largeText = LocalDensity.current.fontScale > 1.15f
     val weekRange = remember(monday) {
         monday?.let { "${it.format(WeekStartFormat)} ~ ${it.plusDays(6).format(WeekEndFormat)}" }.orEmpty()
     }
@@ -486,20 +526,30 @@ private fun WeekNavigationBar(
         ) {
             Icon(Icons.Default.ChevronLeft, contentDescription = "上一周", modifier = Modifier.size(22.dp))
         }
-        WeekBadge(week, isCurrentWeek = week == currentWeek, totalWeeks = totalWeeks)
+        Box(
+            Modifier.heightIn(min = 40.dp).clickable(
+                enabled = monday != null && totalWeeks > 0,
+                role = Role.Button, onClickLabel = "选择周次"
+            ) { choosing = true },
+            contentAlignment = Alignment.Center
+        ) {
+            WeekBadge(week, isCurrentWeek = week == currentWeek, totalWeeks = totalWeeks)
+        }
         Text(
-            weekRange,
+            if (largeText && monday != null)
+                "${monday.format(WeekEndFormat)} – ${monday.plusDays(6).format(WeekEndFormat)}"
+            else weekRange,
             modifier = Modifier.weight(1f).padding(start = 8.dp),
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = if (largeText) 2 else 1,
             overflow = TextOverflow.Ellipsis
         )
         if (week != currentWeek) {
             FilledTonalButton(
                 onClick = onBackToCurrent,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                modifier = Modifier.height(26.dp)
+                modifier = if (largeText) Modifier.heightIn(min = 32.dp) else Modifier.height(26.dp)
             ) {
                 Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(11.dp))
                 Spacer(modifier = Modifier.width(3.dp))

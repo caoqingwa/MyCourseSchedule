@@ -63,9 +63,11 @@ fun WeekGrid(
     val dayNames = if (colCount == 7) DateUtils.DAY_NAMES_7 else DateUtils.DAY_NAMES_5
     val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
     val cellShape = RoundedCornerShape(8.dp)
-    val cellHeight = 80.dp
-    val headerHeight = 30.dp
-    val dateRowHeight = 22.dp
+    val density = LocalDensity.current
+    val scale = density.fontScale.coerceAtLeast(1f)
+    val cellHeight = 80.dp * scale
+    val headerHeight = 30.dp * scale
+    val dateRowHeight = 22.dp * scale
     val totalPeriods = semester?.periodCount ?: 12
     val gridBodyHeight = cellHeight * totalPeriods
 
@@ -115,13 +117,12 @@ fun WeekGrid(
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     // 7 天视图横向空间紧张：收窄节次列、减小块间距与内边距，给课程名让出更多宽度；字号不变，靠增加行数显示更多
     val compact = colCount >= 7
-    val periodColWidthDp = if (compact) 32.dp else 40.dp
-    val colWidthDp = (screenWidthDp - (if (compact) 32 else 40)) / colCount
+    val periodColWidthDp = maxOf(if (compact) 32.dp else 40.dp, 26.dp * scale)
+    val colWidthDp = (screenWidthDp - periodColWidthDp.value) / colCount
     val blockGap = if (compact) 2.dp else BlockGap
     val blockTextPadding = if (compact) 1.dp else 2.dp
     val blockNameFontSize = 10.sp
     val blockLineHeight = 13.sp
-    val density = LocalDensity.current
 
     // 「现在」标记：只点亮左侧节次列，不做满宽硬线；每 30 秒重算一次，仅当前周显示
     var nowMinuteOfDay by remember { mutableIntStateOf(currentMinuteOfDay()) }
@@ -286,7 +287,7 @@ fun WeekGrid(
                 modifier = Modifier
                     .offset(x = periodColWidthDp, y = 0.dp)
                     .size(colWidthDp.dp * colCount, gridBodyHeight)
-                    .pointerInput(totalPeriods, colCount, colWidthDp, colBlocks) {
+                    .pointerInput(totalPeriods, colCount, colWidthDp, cellHeight, colBlocks) {
                         detectTapGestures(
                             onLongPress = { offset ->
                                 val col = (offset.x / colWidthDp.dp.toPx()).toInt().coerceIn(0, colCount - 1)
@@ -330,10 +331,12 @@ fun WeekGrid(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             val roomName = block.schedule.roomId?.let { roomMap[it] } ?: ""
-                            val title = if ((block.schedule.roomId ?: 0L) < 0L) "调课 · ${block.course.name}" else block.course.name
+                            val name = block.course.shortName ?: block.course.name
+                            val title = if ((block.schedule.roomId ?: 0L) < 0L) "调课 · $name" else name
                             val displayName = if (roomName.isNotBlank()) "$title@$roomName" else title
                             // 按方块实际可用高度自适应行数，尽量把课程名完整显示（原来固定 3 行会过早省略）
-                            val labelHeight = if (span > 1) with(density) { 10.sp.toDp() } else 0.dp
+                            val showPeriod = span > 1 && blockWidth >= with(density) { 31.sp.toDp() }
+                            val labelHeight = if (showPeriod) with(density) { 12.sp.toDp() } else 0.dp
                             val maxLines = ((blockHeight - blockTextPadding * 2 - labelHeight) /
                                     with(density) { blockLineHeight.toDp() })
                                 .toInt().coerceIn(1, 8)
@@ -348,10 +351,10 @@ fun WeekGrid(
                                 lineHeight = blockLineHeight,
                                 modifier = Modifier.padding(blockTextPadding)
                             )
-                            if (span > 1) {
+                            if (showPeriod) {
                                 Text(
                                     "\u7b2c${block.startPeriod}-${block.endPeriod}\u8282",
-                                    fontSize = 8.sp,
+                                    fontSize = 8.sp, lineHeight = 11.sp, maxLines = 1,
                                     color = fg.copy(alpha = 0.7f),
                                     textAlign = TextAlign.Center
                                 )

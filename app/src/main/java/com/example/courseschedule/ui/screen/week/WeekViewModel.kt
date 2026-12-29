@@ -5,6 +5,8 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.courseschedule.data.db.entity.Course
+import com.example.courseschedule.data.db.entity.Exam
+import kotlinx.coroutines.CancellationException
 import com.example.courseschedule.data.db.entity.Schedule
 import com.example.courseschedule.data.db.entity.ScheduleChange
 import com.example.courseschedule.data.db.ScheduleBackup
@@ -185,11 +187,11 @@ class WeekViewModel @Inject constructor(
     }
 
     suspend fun captureBackup(): ScheduleBackup = repository.captureBackup()
-    suspend fun registerCourse(semesterId: Long, name: String, teacher: String) =
-        repository.registerCourse(semesterId, name, teacher)
+    suspend fun registerCourse(semesterId: Long, name: String, teacher: String, shortName: String = "") =
+        repository.registerCourse(semesterId, name, teacher, shortName)
 
-    suspend fun updateCourseInfo(courseId: Long, name: String, teacher: String) =
-        repository.updateCourseInfo(courseId, name, teacher)
+    suspend fun updateCourseInfo(courseId: Long, name: String, teacher: String, shortName: String = "") =
+        repository.updateCourseInfo(courseId, name, teacher, shortName)
 
     suspend fun scheduleCourseOnDate(
         semesterId: Long, courseId: Long, date: LocalDate, start: Int, end: Int, room: String, allowConflict: Boolean
@@ -199,11 +201,13 @@ class WeekViewModel @Inject constructor(
     suspend fun hasRestoreSnapshot(): Boolean = repository.hasRestoreSnapshot()
 
     suspend fun restoreBackup(backup: ScheduleBackup) = withContext(NonCancellable) {
+        _deletion.value = null
         repository.restoreBackup(backup)
         refreshAfterRestore()
     }
 
     suspend fun undoRestore() = withContext(NonCancellable) {
+        _deletion.value = null
         repository.undoRestore()
         refreshAfterRestore()
     }
@@ -245,9 +249,7 @@ class WeekViewModel @Inject constructor(
     }
 
     fun deletePreset(semester: Semester) {
-        viewModelScope.launch {
-            repository.deleteSemester(semester)
-        }
+        deleteWithUndo("已删除学期") { repository.deleteSemester(semester) }
     }
 
     suspend fun addCourse(
@@ -311,16 +313,53 @@ class WeekViewModel @Inject constructor(
         }
     }
 
-    suspend fun deleteSchedule(scheduleId: Long, keepCourse: Boolean = false) =
-        repository.deleteScheduleWithCourseIfOrphan(scheduleId, keepCourse)
+    class DeletionNotice(val message: String, val removed: CourseRepository.DeletedItems? = null)
+    private val _deletion = MutableStateFlow<DeletionNotice?>(null)
+    val deletion = _deletion.asStateFlow()
 
-    /** 清除所有课程/课表/考试/教室数据（保留学期设置） */
-    fun clearAllCourseData() {
+    private fun showDeletion(message: String, items: CourseRepository.DeletedItems) {
+        _deletion.value = DeletionNotice(message, items)
+        items.exams.forEach { ExamReminderWorker.cancel(applicationContext, it.id) }
+    }
+
+    private fun deleteWithUndo(message: String, delete: suspend () -> CourseRepository.DeletedItems) {
         viewModelScope.launch {
-            repository.clearAllCourseData()
-            ExamReminderWorker.cancelAll(applicationContext)
+            try {
+                showDeletion(message, delete())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _deletion.value = DeletionNotice("删除失败，请重试")
+            }
         }
     }
+
+    fun finishDeletion(notice: DeletionNotice, undo: Boolean) {
+        if (!_deletion.compareAndSet(notice, null) || !undo) return
+        val removed = notice.removed ?: return
+        viewModelScope.launch {
+            try {
+                repository.undoDeletion(removed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _deletion.value = DeletionNotice("无法撤销，请检查当前课表")
+                return@launch
+            }
+            if (removed.exams.isNotEmpty()) {
+                ExamReminderWorker.rescheduleAll(applicationContext, repository.getExamDao())
+            }
+        }
+    }
+
+    suspend fun deleteSchedule(scheduleId: Long, keepCourse: Boolean = false) {
+        val removed = repository.deleteScheduleWithCourseIfOrphan(scheduleId, keepCourse)
+        showDeletion(if (removed.courses.isEmpty()) "已移除时段" else "已删除课程", removed)
+    }
+
+    fun deleteExam(exam: Exam) = deleteWithUndo("已删除考试") { repository.deleteExam(exam) }
+
+    fun clearAllCourseData() = deleteWithUndo("已清除所有课程") { repository.clearAllCourseData() }
 
     suspend fun importParsedCourses(
         semesterId: Long, courses: List<ImportedCourse>, updates: List<ImportUpdate>

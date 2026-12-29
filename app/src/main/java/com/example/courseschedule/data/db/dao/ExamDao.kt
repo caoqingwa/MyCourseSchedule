@@ -9,6 +9,9 @@ interface ExamDao {
     @Query("SELECT e.* FROM exams e INNER JOIN courses c ON e.courseId = c.id WHERE c.semesterId = :semesterId ORDER BY e.examDate")
     fun getBySemester(semesterId: Long): Flow<List<Exam>>
 
+    @Query("SELECT * FROM exams WHERE courseId = :courseId")
+    suspend fun getByCourse(courseId: Long): List<Exam>
+
     @Query("SELECT * FROM exams WHERE id = :id")
     suspend fun getById(id: Long): Exam?
 

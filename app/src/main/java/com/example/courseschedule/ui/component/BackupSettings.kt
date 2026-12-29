@@ -94,30 +94,24 @@ fun BackupSettings(
         }
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text("导入、导出与备份", style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = onImport) { Text("导入 Excel 课表") }
-            TextButton(onClick = {
-                exportTemplate = true
-                exportExcel.launch("CourseSchedule-template.xlsx")
-            }) { Text("下载 Excel 模板") }
-            TextButton(onClick = {
-                exportTemplate = false
-                exportExcel.launch("CourseSchedule-${LocalDate.now()}.xlsx")
-            }) { Text("导出当前学期为 Excel") }
-            TextButton(onClick = { export.launch("CourseSchedule-backup-${LocalDate.now()}.json") }) {
-                Text("导出备份")
-            }
-            TextButton(onClick = { open.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }) {
-                Text("从文件恢复")
-            }
-            if (undoAvailable) {
-                TextButton(onClick = { confirmUndo = true }) { Text("撤销上次恢复") }
-            }
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+        TextButton(onClick = onImport) { Text("导入 Excel 课表") }
+        TextButton(onClick = {
+            exportTemplate = true
+            exportExcel.launch("CourseSchedule-template.xlsx")
+        }) { Text("下载 Excel 模板") }
+        TextButton(onClick = {
+            exportTemplate = false
+            exportExcel.launch("CourseSchedule-${LocalDate.now()}.xlsx")
+        }) { Text("导出当前学期为 Excel") }
+        TextButton(onClick = { export.launch("CourseSchedule-backup-${LocalDate.now()}.json") }) {
+            Text("导出备份")
+        }
+        TextButton(onClick = { open.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }) {
+            Text("从文件恢复")
+        }
+        if (undoAvailable) {
+            TextButton(onClick = { confirmUndo = true }) { Text("撤销上次恢复") }
         }
     }
 

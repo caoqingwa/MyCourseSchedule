@@ -56,7 +56,8 @@ internal fun SemesterCourseSettings(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            CourseSettingRow(course.name, course.teacher.ifBlank { "未填写教师" }) { editInfo = true }
+            val info = listOfNotNull(course.teacher.takeIf { it.isNotBlank() }, course.shortName?.let { "简称 · $it" })
+            CourseSettingRow(course.name, info.joinToString("  ").ifEmpty { "课程信息" }) { editInfo = true }
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -101,7 +102,7 @@ internal fun SemesterCourseSettings(
     }
     if (editInfo) SemesterCourseInfoDialog(
         course = course,
-        onSave = { name, teacher -> viewModel.updateCourseInfo(course.id, name, teacher) },
+        onSave = { name, teacher, short -> viewModel.updateCourseInfo(course.id, name, teacher, short) },
         onDismiss = { editInfo = false }
     )
     if (addOnce) AddSemesterCourseSlotDialog(
@@ -176,7 +177,7 @@ internal fun SemesterCourseSettings(
             title = { Text("删除这场考试？") },
             text = { Text("${course.name} · ${dateFormat.format(Date(exam.examDate))}") },
             confirmButton = {
-                TextButton(onClick = { calendarViewModel.deleteExam(exam); deletingExam = null }) {
+                TextButton(onClick = { viewModel.deleteExam(exam); deletingExam = null }) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }
             },

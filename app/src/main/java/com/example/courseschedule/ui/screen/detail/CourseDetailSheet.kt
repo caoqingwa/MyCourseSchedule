@@ -1,5 +1,15 @@
 package com.example.courseschedule.ui.screen.detail
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -18,7 +28,7 @@ fun CourseDetailSheet(
     course: Course,
     schedules: List<Schedule>,
     scheduleRooms: Map<Long, String>,
-    roomSummary: String,
+    roomName: String?,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onAdjustOccurrence: (() -> Unit)? = null
@@ -27,10 +37,16 @@ fun CourseDetailSheet(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
             Text(course.name, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 16.dp))
 
-            DetailRow(icon = "\ud83d\udccd", label = "\u6559\u5ba4", value = roomSummary.ifEmpty { "\u5f85\u5206\u914d" })
+            val context = LocalContext.current
+            val copyRoom: (() -> Unit)? = if (roomName.isNullOrBlank()) null else ({
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("教室", roomName))
+                if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "已复制教室", Toast.LENGTH_SHORT).show()
+            })
+            DetailRow("📍", "本次教室", roomName?.takeIf { it.isNotBlank() } ?: "待分配", copyRoom)
             DetailRow(icon = "\ud83d\udc64", label = "\u6559\u5e08", value = course.teacher)
 
             val weekTypes = mapOf(0 to "\u5168\u5468", 1 to "\u5355\u5468", 2 to "\u53cc\u5468")
@@ -69,12 +85,14 @@ fun CourseDetailSheet(
 }
 
 @Composable
-private fun DetailRow(icon: String, label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun DetailRow(icon: String, label: String, value: String, onCopy: (() -> Unit)? = null) {
+    val copy = if (onCopy == null) Modifier else Modifier.clickable(onClickLabel = "复制教室", onClick = onCopy)
+    Row(modifier = Modifier.fillMaxWidth().then(copy).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(icon, fontSize = 14.sp, modifier = Modifier.width(32.dp))
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
         }
+        if (onCopy != null) Icon(Icons.Default.ContentCopy, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
     }
 }

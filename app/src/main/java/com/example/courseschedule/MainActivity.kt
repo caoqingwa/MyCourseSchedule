@@ -45,6 +45,7 @@ import com.example.courseschedule.ui.theme.CourseScheduleTheme
 import com.example.courseschedule.util.NotificationHelper
 import com.example.courseschedule.util.SettingsPrefs
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -101,12 +102,25 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
     val screens = bottomNavItems
 
     var selectedCourseId by remember { mutableStateOf<Long?>(null) }
+    var selectedRoom by remember { mutableStateOf<String?>(null) }
     var selectedScheduleId by remember { mutableStateOf<Long?>(null) }
     var selectedOriginalDay by remember { mutableStateOf<Long?>(null) }
     var adjustment by remember { mutableStateOf<Pair<ScheduleChange, Boolean>?>(null) }
     val detailViewModel: CourseDetailViewModel = hiltViewModel()
     val detailState by detailViewModel.uiState.collectAsStateWithLifecycle()
     val weekViewModel: WeekViewModel = hiltViewModel()
+    val deletionHost = remember { SnackbarHostState() }
+    LaunchedEffect(weekViewModel) {
+        weekViewModel.deletion.collectLatest { notice ->
+            if (notice == null) return@collectLatest
+            val result = deletionHost.showSnackbar(
+                message = notice.message,
+                actionLabel = if (notice.removed != null) "撤销" else null,
+                duration = SnackbarDuration.Long
+            )
+            weekViewModel.finishDeletion(notice, undo = result == SnackbarResult.ActionPerformed)
+        }
+    }
     val adjustmentState by weekViewModel.uiState.collectAsStateWithLifecycle()
 
     var showSettings by remember { mutableStateOf(false) }
@@ -155,6 +169,7 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
         LocalDensity provides if (followSystemFont) density else Density(density.density, fontScale)
     ) {
     Scaffold(
+        snackbarHost = { if (!showSettings) SnackbarHost(deletionHost) },
         bottomBar = {
             BottomNavBar(
                 currentRoute = screens[pagerState.currentPage].route,
@@ -181,7 +196,8 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
                         pendingExamId = examId
                         navigateTo(2)
                     },
-                    onCourseClick = { courseId, scheduleId, originalDay ->
+                    onCourseClick = { courseId, scheduleId, originalDay, room ->
+                        selectedRoom = room
                         selectedOriginalDay = originalDay
                         selectedCourseId = courseId
                         selectedScheduleId = scheduleId
@@ -193,7 +209,8 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
                     }
                 )
                 1 -> WeekScreen(
-                    onCourseClick = { courseId, scheduleId ->
+                    onCourseClick = { courseId, scheduleId, room ->
+                        selectedRoom = room
                         selectedOriginalDay = null
                         selectedCourseId = courseId
                         selectedScheduleId = scheduleId
@@ -203,6 +220,7 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
                     onAutoAddConsumed = { pendingAddCourse = false }
                 )
                 2 -> CalendarScreen(
+                    onDeleteExam = weekViewModel::deleteExam,
                     pendingExamId = pendingExamId,
                     onPendingExamOpened = { pendingExamId = null },
                     onOpenAdjustment = { change, existing -> adjustment = change to existing },
@@ -224,7 +242,7 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
             course = course,
             schedules = detailState.schedules,
             scheduleRooms = detailState.scheduleRooms,
-            roomSummary = detailState.roomSummary,
+            roomName = selectedRoom,
             onAdjustOccurrence = if (schedule != null && originalDay != null) ({
                 val change = adjustmentState.scheduleChanges.firstOrNull {
                     it.scheduleId == schedule.id && it.originalDay == originalDay
@@ -330,6 +348,7 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
 
     if (showSettings) {
         SettingsScreen(
+            snackbarHost = { if (!showSettingsSemesterDialog) SnackbarHost(deletionHost) },
             versionName = BuildConfig.VERSION_NAME,
             captureBackup = weekViewModel::captureBackup,
             restoreBackup = weekViewModel::restoreBackup,
@@ -354,6 +373,7 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
         key(semester?.id, creatingSemester) {
             var showSemesterCourses by remember { mutableStateOf(false) }
             SemesterSetupDialog(
+                snackbarHost = { if (!showSemesterCourses) SnackbarHost(deletionHost) },
                 semester = semester,
                 creating = creatingSemester,
                 savedPresets = if (creatingSemester) emptyList() else settingsState.presets.filter { it.id != semester?.id },
@@ -379,6 +399,7 @@ fun MainApp(notificationExamId: Long? = null, onNotificationOpened: () -> Unit =
             )
             if (showSemesterCourses && semester != null) {
                 SemesterCoursesDialog(
+                    snackbarHost = { SnackbarHost(deletionHost) },
                     semester = semester,
                     courses = settingsState.allCourseMap.values.toList(),
                     schedules = settingsState.allSchedules,

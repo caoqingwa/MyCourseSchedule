@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.courseschedule.ui.component.CourseCard
+import com.example.courseschedule.ui.component.nextCourseHint
 import com.example.courseschedule.ui.component.CourseScheduleTopBar
 import com.example.courseschedule.util.DateUtils
 import java.text.SimpleDateFormat
@@ -25,7 +26,7 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodayScreen(
-    onCourseClick: (courseId: Long, scheduleId: Long, originalDay: Long) -> Unit,
+    onCourseClick: (courseId: Long, scheduleId: Long, originalDay: Long, room: String?) -> Unit,
     onOpenSettings: () -> Unit = {},
     onAddCourse: () -> Unit = {},
     onImportCourse: () -> Unit = {},
@@ -110,14 +111,6 @@ fun TodayScreen(
                     }
                 }
             } else {
-                val nextInfoList = remember(state.upcomingCourses) {
-                    state.upcomingCourses.mapIndexed { idx, _ ->
-                        if (idx < state.upcomingCourses.lastIndex) {
-                            val next = state.upcomingCourses[idx + 1]
-                            "\u4e0b\u4e00\u8282\uff1a" + next.course.name + " " + next.schedule.startPeriod + "-" + next.schedule.endPeriod + "\u8282"
-                        } else null
-                    }
-                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -137,12 +130,11 @@ fun TodayScreen(
                         )
                     }
                     items(state.currentCourses, key = { it.occurrenceKey }) { cws ->
-                            val nxt = remember(state.upcomingCourses) {
-                                state.upcomingCourses.firstOrNull()?.let {
-                                    "\u4e0b\u4e00\u8282\uff1a" + it.course.name + " " + it.schedule.startPeriod + "-" + it.schedule.endPeriod + "\u8282"
-                                }
-                            }
-                            CourseCard(cws, isCurrent = true, nextInfo = nxt, semester = state.semester, onClick = { onCourseClick(cws.course.id, cws.schedule.id, cws.originalDay) })
+                        CourseCard(
+                            item = cws, isCurrent = true, semester = state.semester,
+                            nextInfo = nextCourseHint(cws, state.upcomingCourses.firstOrNull()),
+                            onClick = { onCourseClick(cws.course.id, cws.schedule.id, cws.originalDay, cws.roomName) }
+                        )
                     }
                     var nextCourseIndex = 0
                     var nextExamIndex = 0
@@ -156,8 +148,8 @@ fun TodayScreen(
                                     Text("下一节课", style = MaterialTheme.typography.labelMedium)
                                 }
                                 CourseCard(
-                                    course, isCurrent = false, nextInfo = nextInfoList[index], semester = state.semester,
-                                    onClick = { onCourseClick(course.course.id, course.schedule.id, course.originalDay) }
+                                    course, isCurrent = false, nextInfo = nextCourseHint(course, state.upcomingCourses.getOrNull(index + 1)), semester = state.semester,
+                                    onClick = { onCourseClick(course.course.id, course.schedule.id, course.originalDay, course.roomName) }
                                 )
                             }
                         } else if (exam != null) {
@@ -183,7 +175,7 @@ fun TodayScreen(
                             items(state.completedCourses, key = { it.occurrenceKey }) { item ->
                                 CourseCard(
                                     item, isCurrent = false, nextInfo = null, semester = state.semester,
-                                    onClick = { onCourseClick(item.course.id, item.schedule.id, item.originalDay) }
+                                    onClick = { onCourseClick(item.course.id, item.schedule.id, item.originalDay, item.roomName) }
                                 )
                             }
                         }

@@ -36,6 +36,7 @@ import java.util.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SemesterSetupDialog(
+    snackbarHost: @Composable () -> Unit,
     semester: Semester?,
     creating: Boolean = false,
     savedPresets: List<Semester>,
@@ -86,8 +87,8 @@ fun SemesterSetupDialog(
     presetToDelete?.let { preset ->
         AlertDialog(
             onDismissRequest = { presetToDelete = null },
-            title = { Text("\u5220\u9664\u9884\u8bbe") },
-            text = { Text("\u786e\u5b9a\u5220\u9664\u9884\u8bbe\u300c${preset.name}\u300d\u5417\uff1f\u6b64\u64cd\u4f5c\u4e0d\u53ef\u64a4\u9500\u3002") },
+            title = { Text("删除学期？") },
+            text = { Text("将删除「${preset.name}」及其课程、调课和考试记录。") },
             confirmButton = {
                 TextButton(onClick = {
                     onDeletePreset(preset)
@@ -101,6 +102,7 @@ fun SemesterSetupDialog(
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        snackbarHost()
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -44,6 +44,11 @@ class ScheduleBackup private constructor(
                 sqlite.execSQL(insert, args)
             }
         }
+        tables.optJSONObject(SHORT_NAMES)?.let { names ->
+            for (key in names.keys()) {
+                sqlite.execSQL("UPDATE courses SET shortName = ? WHERE id = ?", arrayOf(names.getString(key), key.toLong()))
+            }
+        }
         sqlite.query("PRAGMA foreign_key_check").use {
             require(!it.moveToFirst()) { "备份中的数据关联不完整" }
         }
@@ -65,6 +70,8 @@ class ScheduleBackup private constructor(
             "exams" to listOf("id", "courseId", "examDate", "reminderHours", "notes"),
             "schedule_changes" to listOf("scheduleId", "originalDay", "targetDay", "startPeriod", "endPeriod", "roomName", "keepOriginal")
         )
+        // v2.5.0 按固定列数读取课程。简称单独存放，旧版恢复时会忽略这项。
+        private const val SHORT_NAMES = "courseShortNames"
         private const val MAX_BYTES = 8 * 1024 * 1024
         private val textFields = setOf("name", "periodTimesJson", "building", "teacher", "color", "notes", "roomName")
         private val nullableFields = setOf("building", "roomId", "notes", "targetDay", "roomName")
@@ -90,6 +97,14 @@ class ScheduleBackup private constructor(
                         require(valid) { "备份字段无效：$table.$field" }
                     }
                     validateRow(table, row)
+                }
+            }
+            if (tables.has(SHORT_NAMES)) {
+                val names = tables.getJSONObject(SHORT_NAMES)
+                for (key in names.keys()) {
+                    require(key.toLongOrNull() != null && names.get(key) is String && names.getString(key).isNotBlank()) {
+                        "备份中的课程简称无效"
+                    }
                 }
             }
             require(allowEmpty || tables.getJSONArray("semesters").length() > 0) { "备份中没有学期" }
@@ -161,6 +176,11 @@ class ScheduleBackup private constructor(
                 }
                 tables.put(table, rows)
             }
+            val names = JSONObject()
+            database.query(SimpleSQLiteQuery("SELECT id, shortName FROM courses WHERE shortName IS NOT NULL")).use { cursor ->
+                while (cursor.moveToNext()) names.put(cursor.getLong(0).toString(), cursor.getString(1))
+            }
+            if (names.length() > 0) tables.put(SHORT_NAMES, names)
             ScheduleBackup(tables, System.currentTimeMillis(), selectedSemesterId)
         }
     }

@@ -10,7 +10,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
-import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
@@ -61,9 +63,10 @@ private sealed interface UpdateCheckState {
  * 全局设置页面：字体大小、学期管理、清理课程数据、检查更新。
  * 通过 onOpenSemester/onClearAll 回调与宿主交互。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
+    snackbarHost: @Composable () -> Unit,
     versionName: String,
     onBack: () -> Unit,
     onOpenSemesterSetup: () -> Unit,
@@ -77,6 +80,7 @@ fun SettingsScreen(
 ) {
     var showClearConfirm by remember { mutableStateOf(false) }
     var showGuide by rememberSaveable { mutableStateOf(false) }
+    var showData by rememberSaveable { mutableStateOf(false) }
     val settingsScrollState = rememberScrollState()
     BackHandler(enabled = showGuide) { showGuide = false }
     var checkState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
@@ -114,7 +118,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("\u6e05\u9664\u6240\u6709\u8bfe\u7a0b") },
-            text = { Text("\u6b64\u64cd\u4f5c\u5c06\u5220\u9664\u5168\u90e8\u8bfe\u7a0b\u3001\u8bfe\u8868\u3001\u8003\u8bd5\u548c\u6559\u5ba4\u4fe1\u606f\uff08\u4fdd\u7559\u5b66\u671f\u8bbe\u7f6e\uff09\uff0c\u4e0d\u53ef\u64a4\u9500\u3002\u786e\u8ba4\u7ee7\u7eed\uff1f") },
+            text = { Text("将清除所有学期的课程、排课、考试和教室，保留学期设置。清除后可在提示消失前撤销。") },
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
@@ -128,6 +132,7 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        snackbarHost = snackbarHost,
         topBar = {
             TopAppBar(
                 title = { Text(if (showGuide) "使用指南" else "设置", fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
@@ -171,7 +176,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Text("\u5916\u89c2", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             SettingsPrefs.THEME_SYSTEM to "\u8ddf\u968f\u7cfb\u7edf",
                             SettingsPrefs.THEME_LIGHT to "\u6d45\u8272",
@@ -187,12 +192,9 @@ fun SettingsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("\u4f7f\u7528\u58c1\u7eb8\u53d6\u8272", fontSize = 14.sp)
-                            Text(
-                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) "需要 Android 12 或更高版本"
-                                else if (dynamicColor) "强调色跟随系统" else "使用绿色强调色",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                Text("需要 Android 12 或更高版本", style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                         Switch(
                             checked = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
@@ -229,12 +231,33 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text("\u5b66\u671f\u7ba1\u7406", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("\u5f00\u5b66\u65e5\u671f\u3001\u603b\u5468\u6570\u3001\u8282\u6570\u4e0e\u65f6\u95f4\u8bbe\u7f6e", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
 
-            BackupSettings(captureBackup, restoreBackup, hasRestoreSnapshot, undoRestore, exportSemester, onImport)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().clickable(
+                        onClickLabel = if (showData) "收起数据管理" else "展开数据管理"
+                    ) { showData = !showData }.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Storage, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("导入、导出与备份", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(if (showData) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                }
+                if (showData) {
+                    BackupSettings(captureBackup, restoreBackup, hasRestoreSnapshot, undoRestore, exportSemester, onImport)
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    TextButton(onClick = { showClearConfirm = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("清除所有课程信息", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
 
             // ── 检查更新 + 版本号 ──
             Card(
@@ -355,24 +378,6 @@ fun SettingsScreen(
                 }
             }
 
-            // ── 清理数据 ──
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable(onClick = { showClearConfirm = true }).padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("\u6e05\u9664\u6240\u6709\u8bfe\u7a0b\u4fe1\u606f", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
-                        Text("\u5220\u9664\u8bfe\u7a0b\u3001\u8bfe\u8868\u3001\u8003\u8bd5\u4e0e\u6559\u5ba4\uff08\u4fdd\u7559\u5b66\u671f\uff09", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
@@ -434,8 +439,16 @@ private fun SettingsGuide(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         GuideSection(
-            "日历圆点",
-            "有考试或单次课程调整的日期会显示一个小圆点。仅有普通课程的日期不显示圆点。点击日期可查看当天安排。"
+            "日历快捷操作",
+            "有考试或单次课程调整的日期会显示一个小圆点。仅有普通课程的日期不显示圆点。点击日期可查看当天安排，长按可添加考试、加课或调整当天的课程。"
+        )
+        GuideSection(
+            "周课表和教室",
+            "点周数可按日期范围跳周。在学期课程总览的课程设置中可填写周课表简称，其他页面仍显示全名。点课程详情里的本次教室可复制。"
+        )
+        GuideSection(
+            "外观",
+            "关闭壁纸取色后使用绿色强调色。关闭字体大小的「跟随系统」后，可以独立调整字号。"
         )
         GuideSection(
             "课程设置",
@@ -443,11 +456,15 @@ private fun SettingsGuide(modifier: Modifier = Modifier) {
         )
         GuideSection(
             "Excel 导入与导出",
-            "在设置中下载 Excel 模板。上课时间可填「星期一第1-2节{1-16周}」，留空时课程会登记到学期课程总览。导出 Excel 会保存当前学期的周期课表，可在 Excel 中打开或重新导入。"
+            "展开设置中的「导入、导出与备份」可下载 Excel 模板。上课时间可填「星期一第1-2节{1-16周}」，留空时课程会登记到学期课程总览。导出 Excel 会保存当前学期的周期课表，可在 Excel 中打开或重新导入。"
+        )
+        GuideSection(
+            "撤销删除",
+            "删除时段、课程、考试或学期后，点提示中的「撤销」可恢复最近一次删除。清除全部课程也可撤销。"
         )
         GuideSection(
             "JSON 备份与恢复",
-            "换机时，先在旧手机导出 JSON 备份，再在新手机选择「从文件恢复」。备份包含各学期的课表、考试和单次调课。恢复会替换本机课表数据，设置中可以撤销上一次恢复。"
+            "换机时，先在旧手机导出 JSON 备份，再在新手机选择「从文件恢复」。备份包含各学期的课表、课程简称、考试和单次调课。恢复会替换本机课表数据，设置中可以撤销上一次恢复。"
         )
     }
 }

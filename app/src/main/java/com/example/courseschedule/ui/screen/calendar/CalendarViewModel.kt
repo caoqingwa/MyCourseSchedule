@@ -19,6 +19,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.*
+import java.time.LocalDate
 import javax.inject.Inject
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -88,6 +89,9 @@ class CalendarViewModel @Inject constructor(
         }
     }
 
+    suspend fun addClass(course: Course, date: LocalDate, start: Int, end: Int, room: String, allowConflict: Boolean) =
+        repository.scheduleCourseOnDate(course.semesterId, course.id, date, start, end, room, allowConflict)
+
     suspend fun addExam(courseId: Long, examDate: Long, reminderHours: Int, notes: String?): Long {
         val examId = repository.insertExam(
             Exam(courseId = courseId, examDate = examDate, reminderHours = reminderHours, notes = notes)
@@ -108,11 +112,4 @@ class CalendarViewModel @Inject constructor(
     }
 
     suspend fun findExam(id: Long): Exam? = repository.getExamDao().getById(id)
-
-    fun deleteExam(exam: Exam) {
-        viewModelScope.launch {
-            repository.deleteExam(exam)
-            ExamReminderWorker.cancel(appContext, exam.id)
-        }
-    }
 }

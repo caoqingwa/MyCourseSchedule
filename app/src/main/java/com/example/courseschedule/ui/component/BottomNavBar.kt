@@ -103,8 +103,10 @@ fun BottomNavBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        Icon(screen.icon, contentDescription = screen.title, tint = textColor, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
+                        if (density.fontScale < 1.6f) {
+                            Icon(screen.icon, contentDescription = null, tint = textColor, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
                         Text(screen.title, color = textColor, fontSize = 13.sp, style = MaterialTheme.typography.labelLarge)
                     }
                 }
